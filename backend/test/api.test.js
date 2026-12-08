@@ -119,7 +119,7 @@ test('author-only routes reject unauthenticated requests', async (t) => {
   assert.equal((await response.json()).error, 'AUTHENTICATION_REQUIRED');
 });
 
-test('legacy non-FedaPay payment destination routes are removed', async (t) => {
+test('legacy payment destination routes are removed', async (t) => {
   const app = await startServer(t, {
     execute: async () => {
       throw new Error('Removed payment routes must not access the database.');
@@ -184,7 +184,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
   assert.equal(result.books[0].title, 'Un livre validé');
 });
 
-  test('checkout reports a clear error while FedaPay is not configured', async (t) => {
+  test('checkout reports a clear error while SasPay is not configured', async (t) => {
     const app = await startServer(t, {
       execute: async (sql) => {
         if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
@@ -215,7 +215,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.equal((await response.json()).error, 'PAYMENT_NOT_CONFIGURED');
   });
 
-  test('checkout confirms an approved pending order instead of reopening its payment link', async (t) => {
+  test('checkout confirms a paid pending SasPay session instead of reopening it', async (t) => {
     const updates = [];
     const app = await startServer(t, {
       execute: async (sql, parameters) => {
@@ -228,13 +228,14 @@ test('book listing only returns approved catalogue entries', async (t) => {
             status: 'active',
           }], []];
         }
-        if (sql.includes('SELECT id, status, provider_reference, amount, currency FROM platform_orders')) {
+        if (sql.includes('FROM platform_orders')) {
           return [[{
             id: 19,
             status: 'pending_payment',
-            provider_reference: 'transaction-19',
+            provider_reference: 'session-19',
             amount: '1000.00',
             currency: 'XOF',
+            payment_provider: 'SasPay',
           }], []];
         }
         if (sql.includes("SET status = 'paid'")) {
@@ -244,15 +245,19 @@ test('book listing only returns approved catalogue entries', async (t) => {
         throw new Error(`Requête non prévue dans le test : ${sql}`);
       },
     }, {
-      fedapay: {
-        getTransaction: async () => ({
-          id: 'transaction-19',
-          status: 'approved',
-          amount: 1000,
-          currency: { iso: 'XOF' },
-          custom_metadata: { order_id: 19 },
+      saspay: {
+        getCheckoutStatus: async () => ({
+          status: 'PAID',
+          transaction_id: 'payment-19',
         }),
-        createPaymentUrl: async () => {
+        verifyPayment: async () => ({
+          id: 'payment-19',
+          status: 'SUCCESS',
+          requested_amount: '1000.00',
+          currency: 'XOF',
+          flow_direction: 'INBOUND',
+        }),
+        getCheckoutSession: async () => {
           throw new Error('Une transaction approuvée ne doit pas être rouverte.');
         },
       },
@@ -276,6 +281,61 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.deepEqual(updates, [[19, 9]]);
   });
 
+  test('checkout reopens an unpaid SasPay session without creating a duplicate', async (t) => {
+    let openedSessionId;
+    const app = await startServer(t, {
+      execute: async (sql) => {
+        if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+          return [[{
+            id: 9,
+            email: 'reader@example.test',
+            display_name: 'Lecteur test',
+            role: 'reader',
+            status: 'active',
+          }], []];
+        }
+        if (sql.includes('FROM platform_orders')) {
+          return [[{
+            id: 19,
+            status: 'pending_payment',
+            provider_reference: 'session-19',
+            amount: '1000.00',
+            currency: 'XOF',
+            payment_provider: 'SasPay',
+          }], []];
+        }
+        throw new Error(`Aucune écriture ne doit être effectuée : ${sql}`);
+      },
+    }, {
+      saspay: {
+        getCheckoutStatus: async () => ({ status: 'PENDING' }),
+        getCheckoutSession: async (sessionId) => {
+          openedSessionId = sessionId;
+          return {
+            checkout_url: 'https://sandbox-checkout.saspay.me/checkout/test',
+          };
+        },
+      },
+    });
+    const token = signAccessToken(9, jwtSecret);
+
+    const response = await fetch(`${app.baseUrl}/payments/checkout`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ bookId: 4 }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(openedSessionId, 'session-19');
+    assert.equal(
+      (await response.json()).paymentUrl,
+      'https://sandbox-checkout.saspay.me/checkout/test',
+    );
+  });
+
   test('checkout works without author payout details and stores the commission split', async (t) => {
     let insertedOrder;
     let checkoutInput;
@@ -290,7 +350,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
             status: 'active',
           }], []];
         }
-        if (sql.includes('SELECT id, status, provider_reference, amount, currency FROM platform_orders')) {
+        if (sql.includes('FROM platform_orders')) {
           return [[], []];
         }
         if (sql.includes("b.status = 'approved'")) {
@@ -311,23 +371,22 @@ test('book listing only returns approved catalogue entries', async (t) => {
           return [{ insertId: 19 }, []];
         }
         if (sql.includes('SET provider_reference = ?')) {
-          assert.deepEqual(parameters, ['transaction-19', 19]);
+          assert.deepEqual(parameters, ['session-19', 19]);
           return [{ affectedRows: 1 }, []];
         }
         throw new Error(`Requête non prévue dans le test : ${sql}`);
       },
     }, {
-      fedapay: {
+      saspay: {
         createCheckout: async (input) => {
           checkoutInput = input;
           return {
-            transactionId: 'transaction-19',
-            paymentUrl: 'https://checkout.fedapay.com/test',
+            sessionId: 'session-19',
+            paymentUrl: 'https://sandbox-checkout.saspay.me/checkout/test',
           };
         },
-        createPaymentUrl: async () => 'https://checkout.fedapay.com/test',
       },
-      fedapayEnvironment: 'sandbox',
+      saspayEnvironment: 'sandbox',
       publicApiUrl: 'https://api.example.test',
     });
     const token = signAccessToken(9, jwtSecret);
@@ -345,7 +404,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.deepEqual(await response.json(), {
       orderId: 19,
       alreadyPaid: false,
-      paymentUrl: 'https://checkout.fedapay.com/test',
+      paymentUrl: 'https://sandbox-checkout.saspay.me/checkout/test',
       amount: 1000,
       currency: 'XOF',
       environment: 'sandbox',
@@ -354,7 +413,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.equal(checkoutInput.orderId, 19);
     assert.equal(checkoutInput.currency, 'XOF');
     assert.equal(
-      checkoutInput.callbackUrl,
+      checkoutInput.returnUrl,
       'https://api.example.test/api/payments/return?orderId=19',
     );
     assert.equal(checkoutInput.customer.email, 'reader@example.test');
@@ -373,7 +432,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
             status: 'active',
           }], []];
         }
-        if (sql.includes('SELECT id, status, provider_reference, amount, currency FROM platform_orders')) {
+        if (sql.includes('FROM platform_orders')) {
           return [[], []];
         }
         if (sql.includes("b.status = 'approved'")) {
@@ -397,14 +456,13 @@ test('book listing only returns approved catalogue entries', async (t) => {
         throw new Error(`Requête non prévue dans le test : ${sql}`);
       },
     }, {
-      fedapay: {
+      saspay: {
         createCheckout: async () => ({
-          transactionId: 'transaction-20',
-          paymentUrl: 'https://checkout.fedapay.com/test',
+          sessionId: 'session-20',
+          paymentUrl: 'https://sandbox-checkout.saspay.me/checkout/test',
         }),
-        createPaymentUrl: async () => 'https://checkout.fedapay.com/test',
       },
-      fedapayEnvironment: 'sandbox',
+      saspayEnvironment: 'sandbox',
     });
     const token = signAccessToken(9, jwtSecret);
 
@@ -421,7 +479,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.deepEqual(insertedOrder, [9, 4, 1000, 0, 1000, '0.00']);
   });
 
-  test('payment verification only marks a matching approved transaction paid', async (t) => {
+  test('payment verification only marks a matching SasPay transaction paid', async (t) => {
     const updates = [];
     const app = await startServer(t, {
       execute: async (sql, parameters) => {
@@ -441,7 +499,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
             amount: '1000.00',
             currency: 'XOF',
             status: 'pending_payment',
-            provider_reference: 'transaction-19',
+            provider_reference: 'session-19',
           }], []];
         }
         if (sql.includes("SET status = 'paid'")) {
@@ -454,13 +512,17 @@ test('book listing only returns approved catalogue entries', async (t) => {
         throw new Error(`Requête non prévue dans le test : ${sql}`);
       },
     }, {
-      fedapay: {
-        getTransaction: async () => ({
-          id: 'transaction-19',
-          status: 'approved',
-          amount: 1000,
-          currency: { iso: 'XOF' },
-          custom_metadata: { order_id: 19 },
+      saspay: {
+        getCheckoutStatus: async () => ({
+          status: 'PAID',
+          transaction_id: 'payment-19',
+        }),
+        verifyPayment: async () => ({
+          id: 'payment-19',
+          status: 'SUCCESS',
+          requested_amount: '1000.00',
+          currency: 'XOF',
+          flow_direction: 'INBOUND',
         }),
       },
     });
@@ -479,8 +541,8 @@ test('book listing only returns approved catalogue entries', async (t) => {
     assert.deepEqual(updates, [[19, 9]]);
   });
 
-  test('payment verification leaves an approved transaction with a wrong or missing currency unpaid', async (t) => {
-    let transactionCurrency;
+  test('payment verification rejects an incorrect SasPay amount, currency or direction', async (t) => {
+    let payment;
     const app = await startServer(t, {
       execute: async (sql) => {
         if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
@@ -499,25 +561,35 @@ test('book listing only returns approved catalogue entries', async (t) => {
             amount: '1000.00',
             currency: 'XOF',
             status: 'pending_payment',
-            provider_reference: 'transaction-19',
+            provider_reference: 'session-19',
           }], []];
         }
         throw new Error(`Aucune écriture ne doit être effectuée : ${sql}`);
       },
     }, {
-      fedapay: {
-        getTransaction: async () => ({
-          id: 'transaction-19',
-          status: 'approved',
-          amount: 1000,
-          currency: transactionCurrency,
+      saspay: {
+        getCheckoutStatus: async () => ({
+          status: 'PAID',
+          transaction_id: 'payment-19',
+        }),
+        verifyPayment: async () => ({
+          id: 'payment-19',
+          status: 'SUCCESS',
+          requested_amount: '1000.00',
+          flow_direction: 'INBOUND',
+          ...payment,
         }),
       },
     });
     const token = signAccessToken(9, jwtSecret);
 
-    for (const currency of [undefined, { iso: 'EUR' }]) {
-      transactionCurrency = currency;
+    for (const mismatchedPayment of [
+      { currency: undefined },
+      { currency: 'EUR' },
+      { requested_amount: '1001.00', currency: 'XOF' },
+      { currency: 'XOF', flow_direction: 'OUTBOUND' },
+    ]) {
+      payment = mismatchedPayment;
       const response = await fetch(`${app.baseUrl}/payments/orders/19`, {
         headers: { Authorization: `Bearer ${token}` },
       });

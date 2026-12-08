@@ -96,20 +96,11 @@ function parsePage(query) {
   };
 }
 
-function matchesFedaPayTransaction(transaction, order) {
-  const transactionCurrency = typeof transaction.currency === 'string'
-    ? transaction.currency
-    : transaction.currency?.iso;
-  const metadataOrderId = transaction.custom_metadata?.order_id
-    ?? transaction.metadata?.order_id;
-
-  return String(transaction.id) === String(order.provider_reference)
-    && Number(transaction.amount) === Number(order.amount)
-    && transactionCurrency === order.currency
-    && (
-      metadataOrderId === undefined
-      || String(metadataOrderId) === String(order.id)
-    );
+function matchesSasPayPayment(payment, order, paymentId) {
+  return String(payment.id) === String(paymentId)
+    && Number(payment.requested_amount ?? payment.amount) === Number(order.amount)
+    && payment.currency === order.currency
+    && payment.flow_direction === 'INBOUND';
 }
 
 async function removeIfExists(filePath) {
@@ -306,8 +297,8 @@ export function createApiRouter({
   pool,
   jwtSecret,
   privateFilesDirectory,
-  fedapay = null,
-  fedapayEnvironment = 'sandbox',
+  saspay = null,
+  saspayEnvironment = 'sandbox',
   mailApiKey = '',
   mailFromEmail = '',
   mailFromName = 'Application Livre',
@@ -681,7 +672,8 @@ export function createApiRouter({
         }).parse(request.body);
 
         const [existingOrders] = await pool.execute(
-          `SELECT id, status, provider_reference, amount, currency FROM platform_orders
+          `SELECT id, status, provider_reference, amount, currency, payment_provider
+           FROM platform_orders
            WHERE buyer_id = ? AND book_id = ?
              AND status IN ('paid', 'pending_payment')
            ORDER BY id DESC LIMIT 1`,
@@ -694,24 +686,49 @@ export function createApiRouter({
           });
           return;
         }
-        if (existingOrders[0]?.status === 'pending_payment') {
-          if (!fedapay || !existingOrders[0].provider_reference) {
+        if (
+          existingOrders[0]?.status === 'pending_payment'
+          && existingOrders[0].payment_provider !== 'SasPay'
+        ) {
+          await pool.execute(
+            `UPDATE platform_orders SET status = 'failed'
+             WHERE id = ? AND buyer_id = ? AND status = 'pending_payment'`,
+            [existingOrders[0].id, request.user.id],
+          );
+        } else if (existingOrders[0]?.status === 'pending_payment') {
+          if (!saspay || !existingOrders[0].provider_reference) {
             throw new HttpError(
               503,
               'PAYMENT_NOT_CONFIGURED',
-              'La commande existe déjà, mais son lien de paiement ne peut pas être récupéré.',
+              'La commande existe déjà, mais son lien SasPay ne peut pas être récupéré.',
             );
           }
           try {
-            const transaction = await fedapay.getTransaction(
+            const sessionStatus = await saspay.getCheckoutStatus(
               existingOrders[0].provider_reference,
             );
-            if (transaction.status === 'approved') {
-              if (!matchesFedaPayTransaction(transaction, existingOrders[0])) {
+            if (sessionStatus.status === 'PAID') {
+              const paymentId = sessionStatus.transaction_id;
+              if (typeof paymentId !== 'string' || paymentId.length === 0) {
+                throw new HttpError(
+                  502,
+                  'PAYMENT_VERIFICATION_FAILED',
+                  'SasPay n’a pas retourné la transaction associée au paiement.',
+                );
+              }
+              const payment = await saspay.verifyPayment(paymentId);
+              if (
+                payment.status !== 'SUCCESS'
+                || !matchesSasPayPayment(
+                  payment,
+                  existingOrders[0],
+                  paymentId,
+                )
+              ) {
                 throw new HttpError(
                   409,
                   'PAYMENT_DETAILS_MISMATCH',
-                  'Les détails du paiement ne correspondent pas à cette commande.',
+                  'Les détails du paiement SasPay ne correspondent pas à cette commande.',
                 );
               }
               await pool.execute(
@@ -726,47 +743,41 @@ export function createApiRouter({
               });
               return;
             }
-            if (
-              transaction.status === 'declined'
-              || transaction.status === 'canceled'
-              || transaction.status === 'cancelled'
-              || transaction.status === 'refunded'
-            ) {
-              const status = transaction.status === 'refunded' ? 'refunded' : 'failed';
+            if (['EXPIRED', 'CANCELLED'].includes(sessionStatus.status)) {
               await pool.execute(
-                `UPDATE platform_orders SET status = ?
+                `UPDATE platform_orders SET status = 'failed'
                  WHERE id = ? AND buyer_id = ? AND status = 'pending_payment'`,
-                [status, existingOrders[0].id, request.user.id],
+                [existingOrders[0].id, request.user.id],
               );
             } else {
-              const paymentUrl = await fedapay.createPaymentUrl(
+              const session = await saspay.getCheckoutSession(
                 existingOrders[0].provider_reference,
               );
               response.json({
                 orderId: existingOrders[0].id,
                 alreadyPaid: false,
-                paymentUrl,
+                paymentUrl: session.checkout_url,
                 currency: 'XOF',
-                environment: fedapayEnvironment,
+                environment: saspayEnvironment,
               });
               return;
             }
           } catch (error) {
             if (error instanceof HttpError) throw error;
-            console.error(`Échec de récupération du paiement FedaPay : ${error.message}`);
+            console.error(`Échec de récupération du paiement SasPay : ${error.message}`);
             throw new HttpError(
               502,
               'PAYMENT_PROVIDER_ERROR',
-              'FedaPay n’a pas pu vérifier ou réouvrir le paiement. Réessayez plus tard.',
+              'SasPay n’a pas pu vérifier ou réouvrir le paiement. Réessayez plus tard.',
             );
           }
         }
 
-        if (!fedapay) {
+        if (!saspay) {
           throw new HttpError(
             503,
             'PAYMENT_NOT_CONFIGURED',
-            'Le paiement FedaPay n’est pas encore configuré sur le serveur.',
+            'Le paiement SasPay n’est pas encore configuré sur le serveur.',
           );
         }
 
@@ -795,7 +806,7 @@ export function createApiRouter({
           throw new HttpError(
             400,
             'UNSUPPORTED_BOOK_PRICE',
-            'Le paiement FedaPay nécessite un prix entier en XOF supérieur à zéro.',
+            'Le paiement SasPay nécessite un prix entier en XOF supérieur à zéro.',
           );
         }
 
@@ -820,7 +831,7 @@ export function createApiRouter({
           `INSERT INTO platform_orders
             (buyer_id, book_id, amount, platform_fee, seller_payout,
              commission_percent, currency, payment_provider, status)
-           VALUES (?, ?, ?, ?, ?, ?, 'XOF', 'FedaPay', 'pending_payment')`,
+            VALUES (?, ?, ?, ?, ?, ?, 'XOF', 'SasPay', 'pending_payment')`,
           [
             request.user.id,
             bookId,
@@ -833,21 +844,19 @@ export function createApiRouter({
         const orderId = insertResult.insertId;
         let checkout;
         try {
-          const [firstName, ...lastNameParts] = request.user.display_name.trim().split(/\s+/);
-          const callbackUrl = publicApiUrl
+          const returnUrl = publicApiUrl
             ? new URL('/api/payments/return', publicApiUrl)
             : null;
-          callbackUrl?.searchParams.set('orderId', String(orderId));
-          checkout = await fedapay.createCheckout({
+          returnUrl?.searchParams.set('orderId', String(orderId));
+          checkout = await saspay.createCheckout({
             orderId,
             amount,
             currency: 'XOF',
             description: `Achat du livre : ${book.title}`,
-            ...(callbackUrl ? { callbackUrl: callbackUrl.toString() } : {}),
+            ...(returnUrl ? { returnUrl: returnUrl.toString() } : {}),
             customer: {
               email: request.user.email,
-              firstname: firstName,
-              lastname: lastNameParts.join(' ') || firstName,
+              name: request.user.display_name,
             },
           });
         } catch (error) {
@@ -856,11 +865,11 @@ export function createApiRouter({
              WHERE id = ? AND status = 'pending_payment'`,
             [orderId],
           );
-          console.error(`Échec de création du paiement FedaPay : ${error.message}`);
+          console.error(`Échec de création du paiement SasPay : ${error.message}`);
           throw new HttpError(
             502,
             'PAYMENT_PROVIDER_ERROR',
-            'FedaPay n’a pas pu créer le paiement. Réessayez plus tard.',
+            'SasPay n’a pas pu créer le paiement. Réessayez plus tard.',
           );
         }
 
@@ -868,7 +877,7 @@ export function createApiRouter({
           `UPDATE platform_orders
            SET provider_reference = ?
            WHERE id = ? AND status = 'pending_payment'`,
-          [checkout.transactionId, orderId],
+          [checkout.sessionId, orderId],
         );
         response.status(201).json({
           orderId,
@@ -876,7 +885,7 @@ export function createApiRouter({
           paymentUrl: checkout.paymentUrl,
           amount,
           currency: 'XOF',
-          environment: fedapayEnvironment,
+          environment: saspayEnvironment,
         });
       },
   );
@@ -905,29 +914,57 @@ export function createApiRouter({
           response.json({ orderId: order.id, bookId: order.book_id, paid: false });
           return;
         }
-        if (!fedapay) {
+        if (!saspay) {
           throw new HttpError(
             503,
             'PAYMENT_NOT_CONFIGURED',
-            'La vérification FedaPay n’est pas configurée sur le serveur.',
+            'La vérification SasPay n’est pas configurée sur le serveur.',
           );
         }
 
-        let transaction;
+        let sessionStatus;
         try {
-          transaction = await fedapay.getTransaction(order.provider_reference);
+          sessionStatus = await saspay.getCheckoutStatus(order.provider_reference);
         } catch (error) {
-          console.error(`Échec de vérification du paiement FedaPay : ${error.message}`);
+          console.error(`Échec de vérification du paiement SasPay : ${error.message}`);
           throw new HttpError(
             502,
             'PAYMENT_VERIFICATION_FAILED',
-            'Impossible de vérifier le paiement auprès de FedaPay.',
+            'Impossible de vérifier le paiement auprès de SasPay.',
           );
         }
 
+        let payment = null;
+        if (sessionStatus.status === 'PAID') {
+          if (
+            typeof sessionStatus.transaction_id !== 'string'
+            || sessionStatus.transaction_id.length === 0
+          ) {
+            throw new HttpError(
+              502,
+              'PAYMENT_VERIFICATION_FAILED',
+              'SasPay n’a pas retourné la transaction associée au paiement.',
+            );
+          }
+          try {
+            payment = await saspay.verifyPayment(sessionStatus.transaction_id);
+          } catch (error) {
+            console.error(`Échec de vérification de la transaction SasPay : ${error.message}`);
+            throw new HttpError(
+              502,
+              'PAYMENT_VERIFICATION_FAILED',
+              'Impossible de vérifier la transaction auprès de SasPay.',
+            );
+          }
+        }
+
         if (
-          transaction.status === 'approved'
-          && matchesFedaPayTransaction(transaction, order)
+          payment?.status === 'SUCCESS'
+          && matchesSasPayPayment(
+            payment,
+            order,
+            sessionStatus.transaction_id,
+          )
         ) {
           await pool.execute(
             `UPDATE platform_orders
@@ -947,11 +984,7 @@ export function createApiRouter({
           });
           return;
         }
-        if (
-          transaction.status === 'declined'
-          || transaction.status === 'canceled'
-          || transaction.status === 'cancelled'
-        ) {
+        if (['EXPIRED', 'CANCELLED'].includes(sessionStatus.status)) {
           await pool.execute(
             `UPDATE platform_orders SET status = 'failed'
              WHERE id = ? AND buyer_id = ? AND status = 'pending_payment'`,
@@ -1326,9 +1359,9 @@ export function createApiRouter({
     requireRole('admin'),
     (_request, response) => {
       response.json({
-        provider: 'FedaPay',
-        environment: fedapayEnvironment,
-        configured: fedapay !== null,
+      provider: 'SasPay',
+      environment: saspayEnvironment,
+      configured: saspay !== null,
         currency: 'XOF',
         automaticPayouts: false,
       });
@@ -1374,8 +1407,8 @@ export function createApp({
   jwtSecret,
   corsOrigins = [],
   privateFilesDirectory,
-  fedapay = null,
-  fedapayEnvironment = 'sandbox',
+  saspay = null,
+  saspayEnvironment = 'sandbox',
   mailApiKey = '',
   mailFromEmail = '',
   mailFromName = 'Application Livre',
@@ -1406,8 +1439,8 @@ export function createApp({
     pool,
     jwtSecret,
     privateFilesDirectory,
-    fedapay,
-    fedapayEnvironment,
+    saspay,
+    saspayEnvironment,
     mailApiKey,
     mailFromEmail,
     mailFromName,

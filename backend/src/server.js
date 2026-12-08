@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './http/routes.js';
 import { loadServerConfig } from './config.js';
 import { createPool } from './db/pool.js';
-import { createFedaPayClient } from './payments/fedapay.js';
+import { createSasPayClient } from './payments/saspay.js';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(currentDirectory, '..');
@@ -11,23 +11,22 @@ const projectDirectory = path.resolve(currentDirectory, '..');
 const config = loadServerConfig();
 const privateFilesDirectory = path.resolve(projectDirectory, config.PRIVATE_FILES_DIR);
 const pool = createPool(config);
-const fedapay = config.FEDAPAY_SECRET_KEY
-  ? createFedaPayClient({
-      secretKey: config.FEDAPAY_SECRET_KEY,
-      environment: config.FEDAPAY_ENVIRONMENT,
-      callbackUrl: config.FEDAPAY_CALLBACK_URL,
+const saspay = config.SASPAY_SECRET_KEY
+  ? createSasPayClient({
+      secretKey: config.SASPAY_SECRET_KEY,
+      environment: config.SASPAY_ENVIRONMENT,
     })
   : null;
 console.info(
-  `FedaPay sandbox ${fedapay ? 'configuré' : 'non configuré (clé absente)'}.`,
+  `SasPay ${config.SASPAY_ENVIRONMENT} ${saspay ? 'configuré' : 'non configuré (clé absente)'}.`,
 );
 const app = createApp({
   pool,
   jwtSecret: config.JWT_SECRET,
   corsOrigins: config.corsOrigins,
   privateFilesDirectory,
-  fedapay,
-  fedapayEnvironment: config.FEDAPAY_ENVIRONMENT,
+  saspay,
+  saspayEnvironment: config.SASPAY_ENVIRONMENT,
   mailApiKey: config.MAIL_API_KEY,
   mailFromEmail: config.MAIL_FROM_EMAIL ?? '',
   mailFromName: config.MAIL_FROM_NAME,

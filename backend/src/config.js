@@ -28,20 +28,11 @@ const serverSchema = databaseSchema.extend({
       'http://localhost:5013,http://127.0.0.1:5013,http://localhost:5014,http://127.0.0.1:5014',
     ),
   PRIVATE_FILES_DIR: z.string().default('./private-storage'),
-  FEDAPAY_SECRET_KEY: z.preprocess(
+  SASPAY_SECRET_KEY: z.preprocess(
     (value) => value === '' ? undefined : value,
-    z.string()
-      .regex(
-        /^sk_sandbox_.+/,
-        'FEDAPAY_SECRET_KEY doit être une clé secrète sandbox commençant par sk_sandbox_.',
-      )
-      .optional(),
+    z.string().min(1).optional(),
   ),
-  FEDAPAY_ENVIRONMENT: z.literal('sandbox').default('sandbox'),
-  FEDAPAY_CALLBACK_URL: z.preprocess(
-    (value) => value === '' ? undefined : value,
-    z.string().url().optional(),
-  ),
+  SASPAY_ENVIRONMENT: z.enum(['sandbox', 'live']).default('sandbox'),
   MAIL_API_KEY: z.string().default(''),
   MAIL_FROM_EMAIL: z.preprocess(
     (value) => value === '' ? undefined : value,
@@ -56,6 +47,20 @@ const serverSchema = databaseSchema.extend({
 
 export function loadServerConfig(env = process.env) {
   const config = serverSchema.parse(env);
+  const expectedSasPayPrefix = config.SASPAY_ENVIRONMENT === 'live'
+    ? 'sk_live_'
+    : 'sk_test_';
+  if (
+    config.SASPAY_SECRET_KEY
+    && (
+      !config.SASPAY_SECRET_KEY.startsWith(expectedSasPayPrefix)
+      || config.SASPAY_SECRET_KEY.length <= expectedSasPayPrefix.length
+    )
+  ) {
+    throw new Error(
+      `SASPAY_SECRET_KEY doit commencer par ${expectedSasPayPrefix} pour l’environnement ${config.SASPAY_ENVIRONMENT}.`,
+    );
+  }
   if (config.NODE_ENV === 'production' && config.MYSQL_PASSWORD.length === 0) {
     throw new Error('MYSQL_PASSWORD est obligatoire en production.');
   }

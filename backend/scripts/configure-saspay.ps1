@@ -6,21 +6,36 @@ if (-not (Test-Path $environmentFile)) {
   throw 'backend/.env est introuvable. Copiez .env.example vers .env, puis configurez MySQL avant de continuer.'
 }
 
-$secureKey = Read-Host 'Collez la nouvelle clé secrète sandbox FedaPay (saisie masquée)' -AsSecureString
+$environment = (Read-Host 'Environnement SasPay (sandbox/live, défaut: sandbox)').Trim().ToLowerInvariant()
+if ([string]::IsNullOrWhiteSpace($environment)) {
+  $environment = 'sandbox'
+}
+if ($environment -notin @('sandbox', 'live')) {
+  throw 'Environnement invalide. Choisissez sandbox ou live.'
+}
+if ($environment -eq 'live') {
+  $confirmation = Read-Host 'Le mode live débite réellement les clients. Tapez LIVE pour confirmer'
+  if ($confirmation -cne 'LIVE') {
+    throw 'Configuration live annulée. Aucune modification effectuée.'
+  }
+}
+
+$keyPrefix = if ($environment -eq 'live') { 'sk_live_' } else { 'sk_test_' }
+$secureKey = Read-Host "Collez la nouvelle clé SasPay $environment (saisie masquée)" -AsSecureString
 $keyPointer = [IntPtr]::Zero
 
 try {
   $keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
   $secretKey = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($keyPointer)
-  if ($secretKey -notmatch '^sk_sandbox_.+') {
-    throw 'La clé saisie ne ressemble pas à une clé secrète sandbox FedaPay (préfixe sk_sandbox_). Aucune modification effectuée.'
+  if (-not $secretKey.StartsWith($keyPrefix, [StringComparison]::Ordinal) -or $secretKey.Length -le $keyPrefix.Length) {
+    throw "La clé doit commencer par $keyPrefix. Aucune modification effectuée."
   }
 
   $lines = [System.Collections.Generic.List[string]]::new()
   $lines.AddRange([System.IO.File]::ReadAllLines($environmentFile))
   $settings = @{
-    FEDAPAY_ENVIRONMENT = 'sandbox'
-    FEDAPAY_SECRET_KEY = $secretKey
+    SASPAY_ENVIRONMENT = $environment
+    SASPAY_SECRET_KEY = $secretKey
   }
 
   foreach ($setting in $settings.GetEnumerator()) {
@@ -42,7 +57,7 @@ try {
     $lines,
     [System.Text.UTF8Encoding]::new($false)
   )
-  Write-Output 'Clé sandbox enregistrée dans backend/.env sans l’afficher. Redémarrez ensuite l’API.'
+  Write-Output "Clé SasPay $environment enregistrée dans backend/.env sans l’afficher. Redémarrez ensuite l’API."
 }
 finally {
   if ($keyPointer -ne [IntPtr]::Zero) {

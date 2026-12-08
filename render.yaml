@@ -26,9 +26,9 @@ services:
         value: "true"
       - key: JWT_SECRET
         generateValue: true
-      - key: FEDAPAY_ENVIRONMENT
+      - key: SASPAY_ENVIRONMENT
         value: sandbox
-      - key: FEDAPAY_SECRET_KEY
+      - key: SASPAY_SECRET_KEY
         sync: false
       - key: MAIL_API_KEY
         sync: false

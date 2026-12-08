@@ -25,8 +25,8 @@ MySQL et ne remplace ni ne supprime les tables déjà présentes dans `ebook`.
 
    Les migrations SQL ne sont pas transactionnelles dans MySQL : une erreur
    peut laisser des tables déjà créées, sans supprimer les données. La migration
-   `003-fedapay-only.sql` retire les anciennes destinations de versement MTN
-   MoMo ; les achats passent uniquement par FedaPay.
+   La migration historique `003-fedapay-only.sql` retire les anciennes
+   destinations de versement MTN MoMo ; les paiements utilisent maintenant SasPay.
 5. Pour créer le premier administrateur, définir temporairement
    `ADMIN_INITIAL_EMAIL`, `ADMIN_INITIAL_DISPLAY_NAME` et un
    `ADMIN_INITIAL_PASSWORD` d’au moins 8 caractères dans `.env`, puis lancer :
@@ -90,8 +90,8 @@ les [limites Render Free](https://render.com/docs/free) et les
    `render.yaml`. Dans les variables `MYSQL_HOST`, `MYSQL_DATABASE`,
    `MYSQL_USER` et `MYSQL_PASSWORD` du service, entrez les valeurs TiDB.
    Laissez `MYSQL_PORT=4000` et `MYSQL_SSL=true`. Render génère le `JWT_SECRET`.
-   Définissez séparément `FEDAPAY_SECRET_KEY` avec une clé sandbox, si les
-   paiements sont nécessaires.
+   Définissez `SASPAY_SECRET_KEY` et `SASPAY_ENVIRONMENT=sandbox` pour tester
+   les paiements SasPay sans débit réel.
 3. Après le premier déploiement, exécutez depuis la racine du dépôt :
 
    ```powershell
@@ -131,47 +131,54 @@ rester `Application Livre` ; Render fournit automatiquement l’URL publique de
 l’API. Sans ces réglages, l’application indique que la récupération n’est pas
 encore configurée. Le lien expire après 30 minutes et ne peut servir qu’une fois.
 
-## Paiements FedaPay
+## Paiements SasPay
 
-Les paiements de livres utilisent FedaPay. Pour tester en sandbox, définissez
-`FEDAPAY_ENVIRONMENT=sandbox` et ajoutez une **nouvelle clé secrète sandbox**
-dans `FEDAPAY_SECRET_KEY` de `backend/.env`, puis redémarrez l’API. Le projet
-refuse le mode live et toute clé qui ne commence pas par `sk_sandbox_`, afin
-d’éviter tout débit réel pendant les tests. Pour
-enregistrer une nouvelle clé sans l’afficher dans le terminal, exécutez depuis
-le dossier `backend` :
+Les paiements de livres utilisent le checkout hébergé SasPay. Pour tester sans
+débit réel, utilisez un compte sandbox SasPay (distinct du compte live), une
+clé `sk_test_` et `SASPAY_ENVIRONMENT=sandbox`. Pour configurer la clé sans
+l’afficher dans le terminal, exécutez depuis le dossier `backend` :
+
+Référence : [documentation officielle SasPay](https://docs.saspay.me), notamment
+le [mode sandbox](https://docs.saspay.me/sandbox.md) et le
+[checkout hébergé](https://docs.saspay.me/api-reference/payments/checkout-create.md).
 
 ```powershell
-.\scripts\configure-fedapay.ps1
+.\scripts\configure-saspay.ps1
 ```
 
-Le script demande la clé en saisie masquée, vérifie son préfixe sandbox et
-l’écrit uniquement dans `.env`. Ne mettez jamais cette clé dans Flutter, dans
-Git ou dans un message. Toute clé secrète déjà partagée doit d’abord être
-révoquée depuis FedaPay. Sans clé, l’API démarre normalement mais le checkout
-répond que le paiement n’est pas configuré.
+Le script demande l’environnement puis la clé en saisie masquée et vérifie que
+leurs préfixes correspondent (`sk_test_` pour le sandbox, `sk_live_` pour le
+live). Le sandbox est le défaut. Le mode live doit être choisi explicitement
+et entraîne de vrais débits. N’enregistrez jamais la clé dans Flutter, Git ou
+un message. Révoquez immédiatement toute clé qui a été partagée ou affichée
+dans une capture, puis saisissez une nouvelle clé. Sans clé, l’API démarre
+normalement mais le checkout indique que SasPay n’est pas configuré.
 
-Le compte marchand FedaPay reçoit les encaissements. Les montants, la devise,
-la commission configurée et la référence de transaction sont conservés dans
+Le compte marchand SasPay reçoit les encaissements. Les montants, la devise,
+la commission configurée et la référence de session sont conservés dans
 `platform_orders`. L’achat n’est marqué payé qu’après une vérification serveur
-auprès de FedaPay du statut approuvé, du montant, de la devise et de la
-transaction attendue. Le fichier privé n’est téléchargeable qu’après cette
-confirmation. Le bac à sable ne débite pas d’argent réel. Si l’administrateur
-n’a pas défini de commission, le taux appliqué est 0 %.
+auprès de SasPay : la session doit être payée, puis la transaction doit être
+confirmée `SUCCESS`, entrante, et correspondre au montant et à la devise de la
+commande. Le fichier privé n’est lisible qu’après cette confirmation. Le
+sandbox ne débite pas d’argent réel. Si l’administrateur n’a pas défini de
+commission, le taux appliqué est 0 %.
 
-Après le checkout, FedaPay redirige vers `GET /api/payments/return`, qui renvoie
-l’application Android vers `ebookpro://payment-return?orderId=...`. L’application
-vérifie alors la commande auprès de l’API ; le lien de retour seul ne confirme
-jamais un paiement. Conservez l’URL publique HTTPS de l’API Render dans
-`PUBLIC_API_URL` (ou laissez Render fournir `RENDER_EXTERNAL_URL`) afin que
-chaque nouveau checkout reçoive le bon `callback_url`.
+Après un paiement réussi, SasPay redirige vers `GET /api/payments/return`, qui
+renvoie l’application Android vers `ebookpro://payment-return?orderId=...`.
+L’application vérifie alors la commande auprès de l’API ; le retour navigateur
+seul ne confirme jamais un paiement. Configurez l’URL publique HTTPS de l’API
+dans `PUBLIC_API_URL` (ou laissez Render fournir `RENDER_EXTERNAL_URL`) pour
+activer le retour vers l’application.
 
 La part auteur est calculée, mais les reversements restent manuels : aucun
 transfert automatique vers les auteurs n’est déclenché. Les webhooks, la production
-FedaPay, la lecture intégrée des fichiers et le DRM ne sont pas inclus dans
-cette première intégration. Avant d’activer la production, configurer et tester
+automatique vers les auteurs et un DRM inviolable ne sont pas inclus dans cette première intégration.
+Après confirmation de l’achat, l’application lit les fichiers PDF et DOCX dans
+son lecteur intégré ; sur Android, elle peut conserver une copie chiffrée dans
+son espace privé pour la lecture hors connexion. Cette mesure n’empêche pas
+l’extraction depuis un appareil compromis. Avant d’activer la production, configurer et tester
 le compte marchand, déployer l’API sous HTTPS et vérifier les exigences
-FedaPay pour les paiements et reversements.
+SasPay pour les paiements et reversements.
 
 ## Routes disponibles
 
@@ -184,8 +191,8 @@ FedaPay pour les paiements et reversements.
 - `GET /api/auth/reset-password` — formulaire sécurisé de nouveau mot de passe
 - `GET /api/books` — catalogue approuvé
 - `GET /api/books/:id/cover` — couverture publique
-- `POST /api/payments/checkout` — création ou reprise d’un checkout FedaPay
-- `GET /api/payments/return` — retour FedaPay vers l’application Android
+- `POST /api/payments/checkout` — création ou reprise d’un checkout SasPay
+- `GET /api/payments/return` — retour SasPay vers l’application Android
 - `GET /api/payments/orders/:id` — vérification serveur de la transaction
 - `GET /api/purchases` et `GET /api/purchases/:bookId/file` — bibliothèque et
   téléchargement après achat confirmé
@@ -197,7 +204,7 @@ FedaPay pour les paiements et reversements.
 - `GET /api/admin/dashboard`
 - `GET /api/admin/settings/commission` et
   `PUT /api/admin/settings/commission`
-- `GET /api/admin/settings/payment-provider` — statut de configuration FedaPay
+- `GET /api/admin/settings/payment-provider` — statut de configuration SasPay
 
 Les documents et couvertures sont conservés dans TiDB, hors des dossiers servis
 publiquement. L’API vérifie les signatures PDF, la structure DOCX et les formats
@@ -211,7 +218,7 @@ activation par un administrateur. Les livres déposés par un auteur validé
 apparaissent directement dans le catalogue ; l’administrateur peut les retirer.
 
 Il n’existe plus d’écran ou de route de paiement MTN MoMo. Le statut de paiement
-est confirmé par FedaPay côté serveur ; le retour navigateur seul ne suffit pas.
+est confirmé par SasPay côté serveur ; le retour navigateur seul ne suffit pas.
 
 ## Tests
 
