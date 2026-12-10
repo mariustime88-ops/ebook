@@ -30,6 +30,7 @@
         --muted: #696b83;
         --purple: #7654e8;
         --blue: #4778f5;
+        --orange: #df7b2c;
       }
 
       * {
@@ -39,6 +40,7 @@
       body {
         min-width: 320px;
         margin: 0;
+        background: linear-gradient(180deg, #fff7ed 0%, #fffaf5 56%, #f5f2ff 100%);
       }
 
       a {
@@ -50,9 +52,7 @@
         overflow: hidden;
         background:
           radial-gradient(ellipse at 75% 40%, rgb(91 78 196 / 30%), transparent 34rem),
-          linear-gradient(90deg, rgb(17 20 43 / 88%) 0%, rgb(17 20 43 / 77%) 48%, rgb(17 20 43 / 64%) 100%),
-          linear-gradient(0deg, #11142b 0%, transparent 52%),
-          url("./ebook-background.jpg") center 38% / cover no-repeat,
+          radial-gradient(ellipse at 2% 100%, rgb(59 93 198 / 22%), transparent 36rem),
           #11142b;
         color: #fff;
       }
@@ -152,7 +152,7 @@
         align-items: center;
         gap: 9px;
         margin: 0 0 23px;
-        color: #c4b8ff;
+        color: #ffd19a;
         font-size: 12px;
         font-weight: 750;
         letter-spacing: 0.13em;
@@ -162,7 +162,7 @@
       .eyebrow::before {
         width: 22px;
         height: 2px;
-        background: #9e88ff;
+        background: #f3a14c;
         content: "";
       }
 
@@ -176,7 +176,7 @@
       }
 
       h1 span {
-        color: #a995ff;
+        color: #ffbd68;
       }
 
       .hero-copy {
@@ -221,13 +221,13 @@
       }
 
       .button-primary {
-        background: linear-gradient(110deg, #7654e8, #4d7cf4);
-        box-shadow: 0 12px 28px rgb(78 92 218 / 30%);
+        background: linear-gradient(110deg, #e78136, #f2b34e);
+        box-shadow: 0 12px 28px rgb(226 130 51 / 30%);
         color: #fff;
       }
 
       .button-primary:hover {
-        box-shadow: 0 15px 34px rgb(78 92 218 / 43%);
+        box-shadow: 0 15px 34px rgb(226 130 51 / 43%);
       }
 
       .button-secondary {
@@ -257,7 +257,7 @@
       .availability svg {
         width: 16px;
         height: 16px;
-        color: #a995ff;
+        color: #ffbd68;
       }
 
       .visual {
@@ -438,7 +438,7 @@
 
       .section-kicker {
         margin: 0 0 12px;
-        color: var(--purple);
+        color: var(--orange);
         font-size: 12px;
         font-weight: 750;
         letter-spacing: 0.14em;
@@ -481,8 +481,8 @@
         height: 48px;
         place-items: center;
         border-radius: 15px;
-        background: #f0edff;
-        color: #7354dc;
+        background: #fff0dc;
+        color: #d87927;
       }
 
       .feature-icon svg {
@@ -543,10 +543,10 @@
         width: 36px;
         height: 36px;
         place-items: center;
-        border: 1px solid #e0dcf6;
+        border: 1px solid #f1d7bc;
         border-radius: 12px;
         background: #fff;
-        color: #6b50d7;
+        color: #cf7022;
         font-size: 14px;
         font-weight: 750;
       }
@@ -590,8 +590,8 @@
       }
 
       footer {
-        border-top: 1px solid #efeff5;
-        background: #fbfbfd;
+        border-top: 1px solid #e9e3f5;
+        background: transparent;
       }
 
       .footer-inner {
