@@ -57,29 +57,6 @@
         color: #fff;
       }
 
-      .hero-wrap::before,
-      .hero-wrap::after {
-        position: absolute;
-        width: 430px;
-        height: 430px;
-        border: 1px solid rgb(255 255 255 / 7%);
-        border-radius: 50%;
-        content: "";
-        pointer-events: none;
-      }
-
-      .hero-wrap::before {
-        top: 105px;
-        right: -210px;
-      }
-
-      .hero-wrap::after {
-        right: -155px;
-        bottom: -315px;
-        width: 560px;
-        height: 560px;
-      }
-
       .container {
         width: min(1120px, calc(100% - 48px));
         margin-inline: auto;
@@ -92,7 +69,6 @@
         min-height: 84px;
         align-items: center;
         justify-content: space-between;
-        border-bottom: 1px solid rgb(255 255 255 / 12%);
       }
 
       .brand {
@@ -292,7 +268,7 @@
         width: 276px;
         height: 346px;
         flex-direction: column;
-        justify-content: space-between;
+        justify-content: flex-start;
         overflow: hidden;
         padding: 28px 25px 24px;
         border: 1px solid rgb(255 255 255 / 24%);
@@ -318,16 +294,17 @@
 
       .cover-art {
         position: absolute;
-        right: 12px;
-        bottom: 76px;
-        width: 160px;
-        height: 145px;
+        right: 24px;
+        bottom: 53px;
+        width: 104px;
+        height: 85px;
         opacity: 0.95;
       }
 
       .cover-title {
         position: relative;
         z-index: 1;
+        max-width: 190px;
         margin-top: 37px;
         color: #fff;
         font-size: 35px;
@@ -339,7 +316,7 @@
       .cover-title small {
         display: block;
         margin-top: 10px;
-        color: #e6deff;
+        color: #ffdda5;
         font-size: 13px;
         font-weight: 550;
         letter-spacing: 0;
@@ -347,8 +324,9 @@
       }
 
       .cover-footer {
-        position: relative;
-        z-index: 1;
+        position: absolute;
+        bottom: 24px;
+        left: 25px;
         color: #e6deff;
         font-size: 10px;
         font-weight: 650;
@@ -813,14 +791,12 @@
                   LIRE
                   <small>Des histoires et des idées<br>à découvrir chaque jour.</small>
                 </div>
-                <svg class="cover-art" viewBox="0 0 180 150" fill="none">
-                  <path d="M18 103c23-21 45-22 70-2 23-19 47-19 73 0v31c-25-18-50-18-73 1-24-19-47-19-70-1v-29Z" fill="#EEE9FF"/>
-                  <path d="M88 101c-19-17-41-20-64-4v30c22-14 43-12 64 4V101Zm5 0c19-17 42-19 66-3v30c-23-15-44-13-66 3v-30Z" fill="#fff"/>
-                  <path d="M91 96V57m-1 35C75 77 63 75 49 80m42 12c12-17 25-22 41-20M90 73c-8-14-17-21-29-24m31 24c8-16 17-25 31-30" stroke="#E8DFFF" stroke-width="3" stroke-linecap="round"/>
-                  <circle cx="62" cy="46" r="5" fill="#FFD47A"/>
-                  <circle cx="126" cy="42" r="4" fill="#FFD47A"/>
-                  <circle cx="48" cy="70" r="3" fill="#fff"/>
-                  <circle cx="141" cy="63" r="3" fill="#fff"/>
+                <svg class="cover-art" viewBox="0 0 160 110" fill="none">
+                  <path d="M18 22c20-7 41-3 62 12v54c-21-14-42-17-62-9V22Z" fill="#F0EAFE"/>
+                  <path d="M142 22c-20-7-41-3-62 12v54c21-14 42-17 62-9V22Z" fill="#fff"/>
+                  <path d="M80 34v54" stroke="#E9A64C" stroke-width="3" stroke-linecap="round"/>
+                  <path d="M31 39c12-3 25 0 37 7M31 52c12-3 25 0 37 7M129 39c-12-3-25 0-37 7m37 6c-12-3-25 0-37 7" stroke="#A89AE2" stroke-width="2" stroke-linecap="round"/>
+                  <path d="M108 12h14v25l-7-5-7 5V12Z" fill="#F3A14C"/>
                 </svg>
                 <span class="cover-footer">Ouvrez une nouvelle page</span>
               </div>
