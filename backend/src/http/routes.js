@@ -54,8 +54,32 @@ const resetPasswordSchema = z.object({
 const bookSchema = z.object({
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().min(10).max(10000),
+  categoryId: z.coerce.number().int().positive(),
   price: z.coerce.number().int().min(1).max(9999999999),
   currency: z.literal('XOF'),
+});
+
+const categorySchema = z.object({
+  name: z.string().trim().min(2).max(100),
+});
+
+const categoryUpdateSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  isActive: z.boolean().optional(),
+}).refine(
+  (value) => value.name !== undefined || value.isActive !== undefined,
+  { message: 'Modifiez le nom ou la visibilité de la catégorie.' },
+);
+
+const readerBookReviewSchema = z.object({
+  rating: z.coerce.number().int().min(1).max(5),
+  reviewText: z.string().trim().max(1000).default(''),
+});
+
+const readerProgressSchema = z.object({
+  pdfPage: z.coerce.number().int().min(1).max(1000000),
+  docxOffset: z.coerce.number().finite().min(0).max(1000000000),
+  docxParagraph: z.coerce.number().int().min(0).max(1000000),
 });
 
 const reviewSchema = z.object({
@@ -89,11 +113,34 @@ function parsePage(query) {
     page: z.coerce.number().int().min(1).max(100000).default(1),
     limit: z.coerce.number().int().min(1).max(50).default(20),
     search: z.string().trim().max(100).default(''),
-  }).parse(query);
+    categoryId: z.coerce.number().int().positive().optional(),
+    fileType: z.enum(['pdf', 'docx']).optional(),
+    minPrice: z.coerce.number().int().min(0).optional(),
+    maxPrice: z.coerce.number().int().min(0).optional(),
+    sort: z.enum(['newest', 'best_sellers']).default('newest'),
+  }).refine(
+    (value) =>
+      value.minPrice === undefined ||
+      value.maxPrice === undefined ||
+      value.minPrice <= value.maxPrice,
+    {
+      path: ['maxPrice'],
+      message: 'Le prix maximum doit être supérieur ou égal au prix minimum.',
+    },
+  ).parse(query);
   return {
     ...parsed,
     offset: (parsed.page - 1) * parsed.limit,
   };
+}
+
+function categorySlug(name) {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
 function matchesSasPayPayment(payment, order, paymentId) {
@@ -101,6 +148,52 @@ function matchesSasPayPayment(payment, order, paymentId) {
     && Number(payment.requested_amount ?? payment.amount) === Number(order.amount)
     && payment.currency === order.currency
     && payment.flow_direction === 'INBOUND';
+}
+
+async function insertNotification(pool, {
+  userId,
+  eventKey,
+  type,
+  title,
+  message,
+  bookId = null,
+}) {
+  await pool.execute(
+    `INSERT INTO platform_notifications
+       (user_id, event_key, notification_type, title, message, book_id)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE event_key = VALUES(event_key)`,
+    [userId, eventKey, type, title, message, bookId],
+  );
+}
+
+async function notifyPurchase(pool, { orderId, buyerId, bookId }) {
+  const [books] = await pool.execute(
+    `SELECT id, title, author_id
+     FROM platform_books WHERE id = ? LIMIT 1`,
+    [bookId],
+  );
+  const book = books[0];
+  if (!book) return;
+
+  await Promise.all([
+    insertNotification(pool, {
+      userId: buyerId,
+      eventKey: `purchase-${orderId}`,
+      type: 'purchase',
+      title: 'Achat confirmé',
+      message: `Votre achat de « ${book.title} » est confirmé.`,
+      bookId,
+    }),
+    insertNotification(pool, {
+      userId: book.author_id,
+      eventKey: `purchase-${orderId}`,
+      type: 'purchase',
+      title: 'Nouveau livre vendu',
+      message: `Votre livre « ${book.title} » vient d’être acheté.`,
+      bookId,
+    }),
+  ]);
 }
 
 async function removeIfExists(filePath) {
@@ -605,29 +698,353 @@ export function createApiRouter({
     response.json({ user: publicUser(user), message: 'Profil mis à jour.' });
   });
 
+  router.get('/categories', async (_request, response) => {
+    const [categories] = await pool.execute(
+      `SELECT id, name
+       FROM platform_categories
+       WHERE is_active = 1
+       ORDER BY id`,
+    );
+    response.json({ categories });
+  });
+
+  router.get('/favorites', auth, requireRole('reader', 'author'), async (request, response) => {
+    const [books] = await pool.execute(
+      `SELECT b.id, b.title, b.description, b.price_amount, b.currency,
+              b.file_type, b.cover_mime_type, b.category_id,
+              c.name AS category_name, u.display_name AS author_name,
+              COALESCE(ratings.average_rating, 0) AS average_rating,
+              COALESCE(ratings.review_count, 0) AS review_count
+       FROM platform_book_favorites f
+       JOIN platform_books b ON b.id = f.book_id AND b.status = 'approved'
+       JOIN platform_users u ON u.id = b.author_id
+       LEFT JOIN platform_categories c ON c.id = b.category_id
+       LEFT JOIN (
+         SELECT book_id, AVG(rating) AS average_rating, COUNT(*) AS review_count
+         FROM platform_book_reviews GROUP BY book_id
+       ) ratings ON ratings.book_id = b.id
+       WHERE f.user_id = ?
+       ORDER BY f.created_at DESC`,
+      [request.user.id],
+    );
+    response.json({ books });
+  });
+
+  router.post(
+    '/favorites/:id',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.id);
+      const [books] = await pool.execute(
+        `SELECT id FROM platform_books
+         WHERE id = ? AND status = 'approved' LIMIT 1`,
+        [bookId],
+      );
+      if (books.length === 0) {
+        throw new HttpError(404, 'BOOK_NOT_FOUND', 'Ce livre n’est pas disponible.');
+      }
+      await pool.execute(
+        `INSERT INTO platform_book_favorites (user_id, book_id)
+         VALUES (?, ?) ON DUPLICATE KEY UPDATE book_id = VALUES(book_id)`,
+        [request.user.id, bookId],
+      );
+      response.json({ isFavorite: true });
+    },
+  );
+
+  router.delete(
+    '/favorites/:id',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.id);
+      await pool.execute(
+        `DELETE FROM platform_book_favorites
+         WHERE user_id = ? AND book_id = ?`,
+        [request.user.id, bookId],
+      );
+      response.json({ isFavorite: false });
+    },
+  );
+
+  router.get(
+    '/books/:id/reviews',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.id);
+      const [books] = await pool.execute(
+        `SELECT id FROM platform_books
+         WHERE id = ? AND status = 'approved' LIMIT 1`,
+        [bookId],
+      );
+      if (books.length === 0) {
+        throw new HttpError(404, 'BOOK_NOT_FOUND', 'Ce livre n’est pas disponible.');
+      }
+      const [[reviews], [purchases], [myReviews]] = await Promise.all([
+        pool.execute(
+          `SELECT r.rating, r.review_text, r.created_at,
+                  u.display_name AS reviewer_name
+           FROM platform_book_reviews r
+           JOIN platform_users u ON u.id = r.user_id
+           WHERE r.book_id = ? ORDER BY r.created_at DESC LIMIT 50`,
+          [bookId],
+        ),
+        pool.execute(
+          `SELECT id FROM platform_orders
+           WHERE buyer_id = ? AND book_id = ? AND status = 'paid'
+           LIMIT 1`,
+          [request.user.id, bookId],
+        ),
+        pool.execute(
+          `SELECT rating, review_text
+           FROM platform_book_reviews WHERE user_id = ? AND book_id = ? LIMIT 1`,
+          [request.user.id, bookId],
+        ),
+      ]);
+      response.json({
+        reviews,
+        canReview: purchases.length > 0,
+        myReview: myReviews[0] ?? null,
+      });
+    },
+  );
+
+  router.put(
+    '/books/:id/reviews',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.id);
+      const input = readerBookReviewSchema.parse(request.body);
+      const [books] = await pool.execute(
+        `SELECT id, title, author_id
+         FROM platform_books WHERE id = ? AND status = 'approved' LIMIT 1`,
+        [bookId],
+      );
+      const book = books[0];
+      if (!book) {
+        throw new HttpError(404, 'BOOK_NOT_FOUND', 'Ce livre n’est pas disponible.');
+      }
+      const [purchases] = await pool.execute(
+        `SELECT id FROM platform_orders
+         WHERE buyer_id = ? AND book_id = ? AND status = 'paid' LIMIT 1`,
+        [request.user.id, bookId],
+      );
+      if (purchases.length === 0) {
+        throw new HttpError(
+          403,
+          'PURCHASE_REQUIRED',
+          'Achetez ce livre avant de publier un avis.',
+        );
+      }
+      await pool.execute(
+        `INSERT INTO platform_book_reviews
+           (user_id, book_id, rating, review_text)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           rating = VALUES(rating), review_text = VALUES(review_text)`,
+        [request.user.id, bookId, input.rating, input.reviewText || null],
+      );
+      if (String(book.author_id) !== String(request.user.id)) {
+        await insertNotification(pool, {
+          userId: book.author_id,
+          eventKey: `review-${bookId}-${request.user.id}`,
+          type: 'review',
+          title: 'Nouvel avis sur votre livre',
+          message: `Un lecteur a évalué « ${book.title} » à ${input.rating}/5.`,
+          bookId,
+        });
+      }
+      response.json({
+        review: {
+          rating: input.rating,
+          reviewText: input.reviewText || null,
+        },
+        message: 'Votre avis a été enregistré.',
+      });
+    },
+  );
+
+  router.get('/notifications', auth, async (request, response) => {
+    const [[notifications], [counts]] = await Promise.all([
+      pool.execute(
+        `SELECT id, notification_type, title, message, book_id, read_at, created_at
+         FROM platform_notifications
+         WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
+        [request.user.id],
+      ),
+      pool.execute(
+        `SELECT COUNT(*) AS unread_count
+         FROM platform_notifications
+         WHERE user_id = ? AND read_at IS NULL`,
+        [request.user.id],
+      ),
+    ]);
+    response.json({
+      notifications,
+      unreadCount: Number(counts[0].unread_count),
+    });
+  });
+
+  router.patch('/notifications/read-all', auth, async (request, response) => {
+    await pool.execute(
+      `UPDATE platform_notifications SET read_at = CURRENT_TIMESTAMP
+       WHERE user_id = ? AND read_at IS NULL`,
+      [request.user.id],
+    );
+    response.json({ message: 'Notifications marquées comme lues.' });
+  });
+
+  router.patch('/notifications/:id/read', auth, async (request, response) => {
+    const id = z.coerce.number().int().positive().parse(request.params.id);
+    const [result] = await pool.execute(
+      `UPDATE platform_notifications SET read_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND user_id = ? AND read_at IS NULL`,
+      [id, request.user.id],
+    );
+    if (result.affectedRows === 0) {
+      const [notifications] = await pool.execute(
+        `SELECT id FROM platform_notifications WHERE id = ? AND user_id = ?`,
+        [id, request.user.id],
+      );
+      if (notifications.length === 0) {
+        throw new HttpError(404, 'NOTIFICATION_NOT_FOUND', 'Notification introuvable.');
+      }
+    }
+    response.json({ message: 'Notification marquée comme lue.' });
+  });
+
+  router.get(
+    '/reader/progress/:bookId',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.bookId);
+      const [purchases] = await pool.execute(
+        `SELECT id FROM platform_orders
+         WHERE buyer_id = ? AND book_id = ? AND status = 'paid' LIMIT 1`,
+        [request.user.id, bookId],
+      );
+      if (purchases.length === 0) {
+        throw new HttpError(403, 'PURCHASE_REQUIRED', 'Livre acheté requis.');
+      }
+      const [progress] = await pool.execute(
+        `SELECT pdf_page, docx_offset, docx_paragraph, updated_at
+         FROM platform_reader_progress
+         WHERE user_id = ? AND book_id = ? LIMIT 1`,
+        [request.user.id, bookId],
+      );
+      response.json({ progress: progress[0] ?? null });
+    },
+  );
+
+  router.put(
+    '/reader/progress/:bookId',
+    auth,
+    requireRole('reader', 'author'),
+    async (request, response) => {
+      const bookId = z.coerce.number().int().positive().parse(request.params.bookId);
+      const input = readerProgressSchema.parse(request.body);
+      const [purchases] = await pool.execute(
+        `SELECT id FROM platform_orders
+         WHERE buyer_id = ? AND book_id = ? AND status = 'paid' LIMIT 1`,
+        [request.user.id, bookId],
+      );
+      if (purchases.length === 0) {
+        throw new HttpError(403, 'PURCHASE_REQUIRED', 'Livre acheté requis.');
+      }
+      await pool.execute(
+        `INSERT INTO platform_reader_progress
+           (user_id, book_id, pdf_page, docx_offset, docx_paragraph)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           pdf_page = VALUES(pdf_page),
+           docx_offset = VALUES(docx_offset),
+           docx_paragraph = VALUES(docx_paragraph)`,
+        [
+          request.user.id,
+          bookId,
+          input.pdfPage,
+          input.docxOffset,
+          input.docxParagraph,
+        ],
+      );
+      response.json({ message: 'Progression enregistrée.' });
+    },
+  );
+
   router.get('/books', async (request, response) => {
-    const { page, limit, search, offset } = parsePage(request.query);
+    const {
+      page,
+      limit,
+      search,
+      offset,
+      categoryId,
+      fileType,
+      minPrice,
+      maxPrice,
+      sort,
+    } = parsePage(request.query);
     const searchTerm = `%${search}%`;
+    const conditions = [
+      "b.status = 'approved'",
+      '(? = \'\' OR b.title LIKE ? OR u.display_name LIKE ?)',
+    ];
+    const parameters = [search, searchTerm, searchTerm];
+    if (categoryId !== undefined) {
+      conditions.push('b.category_id = ?');
+      parameters.push(categoryId);
+    }
+    if (fileType !== undefined) {
+      conditions.push('b.file_type = ?');
+      parameters.push(fileType);
+    }
+    if (minPrice !== undefined) {
+      conditions.push('b.price_amount >= ?');
+      parameters.push(minPrice);
+    }
+    if (maxPrice !== undefined) {
+      conditions.push('b.price_amount <= ?');
+      parameters.push(maxPrice);
+    }
+    const where = conditions.join(' AND ');
+    const orderBy =
+      sort === 'best_sellers'
+        ? 'sales.sales_count DESC, b.created_at DESC'
+        : 'b.created_at DESC';
     const [rows, countRows] = await Promise.all([
       pool.execute(
         `SELECT b.id, b.title, b.description, b.price_amount, b.currency,
-                b.file_type, b.cover_mime_type, b.created_at,
+                b.file_type, b.cover_mime_type, b.created_at, b.category_id,
+                c.name AS category_name, COALESCE(sales.sales_count, 0) AS sales_count,
+                COALESCE(ratings.average_rating, 0) AS average_rating,
+                COALESCE(ratings.review_count, 0) AS review_count,
                 u.display_name AS author_name
          FROM platform_books b
          JOIN platform_users u ON u.id = b.author_id
-         WHERE b.status = 'approved'
-           AND (? = '' OR b.title LIKE ? OR u.display_name LIKE ?)
-         ORDER BY b.created_at DESC
+         LEFT JOIN platform_categories c ON c.id = b.category_id
+         LEFT JOIN (
+           SELECT book_id, COUNT(*) AS sales_count
+           FROM platform_orders WHERE status = 'paid'
+           GROUP BY book_id
+         ) sales ON sales.book_id = b.id
+         LEFT JOIN (
+           SELECT book_id, AVG(rating) AS average_rating, COUNT(*) AS review_count
+           FROM platform_book_reviews GROUP BY book_id
+         ) ratings ON ratings.book_id = b.id
+         WHERE ${where}
+         ORDER BY ${orderBy}
          LIMIT ${limit} OFFSET ${offset}`,
-        [search, searchTerm, searchTerm],
+        parameters,
       ),
       pool.execute(
         `SELECT COUNT(*) AS total
          FROM platform_books b
          JOIN platform_users u ON u.id = b.author_id
-         WHERE b.status = 'approved'
-           AND (? = '' OR b.title LIKE ? OR u.display_name LIKE ?)`,
-        [search, searchTerm, searchTerm],
+         WHERE ${where}`,
+        parameters,
       ),
     ]);
 
@@ -680,6 +1097,11 @@ export function createApiRouter({
           [request.user.id, bookId],
         );
         if (existingOrders[0]?.status === 'paid') {
+          await notifyPurchase(pool, {
+            orderId: existingOrders[0].id,
+            buyerId: request.user.id,
+            bookId,
+          });
           response.json({
             orderId: existingOrders[0].id,
             alreadyPaid: true,
@@ -737,6 +1159,11 @@ export function createApiRouter({
                  WHERE id = ? AND buyer_id = ? AND status = 'pending_payment'`,
                 [existingOrders[0].id, request.user.id],
               );
+              await notifyPurchase(pool, {
+                orderId: existingOrders[0].id,
+                buyerId: request.user.id,
+                bookId,
+              });
               response.json({
                 orderId: existingOrders[0].id,
                 alreadyPaid: true,
@@ -907,6 +1334,11 @@ export function createApiRouter({
           throw new HttpError(404, 'ORDER_NOT_FOUND', 'Commande introuvable.');
         }
         if (order.status === 'paid') {
+          await notifyPurchase(pool, {
+            orderId: order.id,
+            buyerId: request.user.id,
+            bookId: order.book_id,
+          });
           response.json({ orderId: order.id, bookId: order.book_id, paid: true });
           return;
         }
@@ -972,6 +1404,11 @@ export function createApiRouter({
              WHERE id = ? AND buyer_id = ? AND status = 'pending_payment'`,
             [id, request.user.id],
           );
+          await notifyPurchase(pool, {
+            orderId: id,
+            buyerId: request.user.id,
+            bookId: order.book_id,
+          });
           const [updatedOrders] = await pool.execute(
             `SELECT id, book_id, status FROM platform_orders
              WHERE id = ? AND buyer_id = ? LIMIT 1`,
@@ -1055,12 +1492,52 @@ export function createApiRouter({
 
   router.get('/author/books', auth, requireRole('author'), async (request, response) => {
     const [books] = await pool.execute(
-      `SELECT id, title, description, price_amount, currency, file_type,
-              cover_mime_type, status, review_note, created_at, reviewed_at
-       FROM platform_books WHERE author_id = ? ORDER BY created_at DESC`,
+      `SELECT b.id, b.title, b.description, b.price_amount, b.currency,
+              b.file_type, b.category_id, c.name AS category_name,
+              b.cover_mime_type, b.status, b.review_note, b.created_at, b.reviewed_at
+       FROM platform_books b
+       LEFT JOIN platform_categories c ON c.id = b.category_id
+       WHERE b.author_id = ? ORDER BY b.created_at DESC`,
       [request.user.id],
     );
     response.json({ books });
+  });
+
+  router.get('/author/dashboard', auth, requireRole('author'), async (request, response) => {
+    const [[bookStats], [salesByCurrency], [topBooks]] = await Promise.all([
+      pool.execute(
+        `SELECT status, COUNT(*) AS count
+         FROM platform_books WHERE author_id = ? GROUP BY status`,
+        [request.user.id],
+      ),
+      pool.execute(
+        `SELECT o.currency, COUNT(*) AS paid_orders,
+                SUM(o.amount) AS gross_sales,
+                SUM(o.platform_fee) AS platform_fees,
+                SUM(o.seller_payout) AS author_earnings
+         FROM platform_orders o
+         JOIN platform_books b ON b.id = o.book_id
+         WHERE b.author_id = ? AND o.status = 'paid'
+         GROUP BY o.currency ORDER BY o.currency`,
+        [request.user.id],
+      ),
+      pool.execute(
+        `SELECT b.id, b.title, COUNT(o.id) AS sales_count,
+                COALESCE(SUM(o.seller_payout), 0) AS author_earnings
+         FROM platform_books b
+         LEFT JOIN platform_orders o
+           ON o.book_id = b.id AND o.status = 'paid'
+         WHERE b.author_id = ?
+         GROUP BY b.id, b.title
+         ORDER BY sales_count DESC, b.created_at DESC LIMIT 10`,
+        [request.user.id],
+      ),
+    ]);
+    response.json({
+      books: bookStats,
+      salesByCurrency,
+      topBooks,
+    });
   });
 
   router.post(
@@ -1111,6 +1588,18 @@ export function createApiRouter({
         }
 
         const input = bookSchema.parse(request.body);
+        const [categories] = await pool.execute(
+          `SELECT id, name FROM platform_categories
+           WHERE id = ? AND is_active = 1 LIMIT 1`,
+          [input.categoryId],
+        );
+        if (categories.length === 0) {
+          throw new HttpError(
+            400,
+            'INVALID_CATEGORY',
+            'Choisissez une catégorie active.',
+          );
+        }
         const storageKey = randomUUID();
         const connection = await pool.getConnection();
         let result;
@@ -1118,11 +1607,12 @@ export function createApiRouter({
           await connection.beginTransaction();
           [result] = await connection.execute(
             `INSERT INTO platform_books
-              (author_id, title, description, price_amount, currency, storage_key,
+              (author_id, category_id, title, description, price_amount, currency, storage_key,
                original_file_name, file_type, cover_mime_type, file_size_bytes, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`,
             [
               request.user.id,
+              input.categoryId,
               input.title,
               input.description,
               input.price.toFixed(2),
@@ -1150,6 +1640,8 @@ export function createApiRouter({
           book: {
             id: result.insertId,
             title: input.title,
+            categoryId: input.categoryId,
+            categoryName: categories[0].name,
             price: input.price.toFixed(2),
             currency: input.currency,
             fileType: documentType,
@@ -1214,7 +1706,145 @@ export function createApiRouter({
         }
         throw new HttpError(404, 'USER_NOT_FOUND', 'Utilisateur introuvable.');
       }
+      if (status === 'active') {
+        const [users] = await pool.execute(
+          `SELECT id, role FROM platform_users WHERE id = ? LIMIT 1`,
+          [id],
+        );
+        if (users[0]?.role === 'author') {
+          await insertNotification(pool, {
+            userId: id,
+            eventKey: `author-approved-${id}`,
+            type: 'account',
+            title: 'Compte auteur activé',
+            message: 'Votre compte auteur est activé. Vous pouvez déposer vos livres.',
+          });
+        }
+      }
       response.json({ message: 'Statut du compte mis à jour.' });
+    },
+  );
+
+  router.get(
+    '/admin/categories',
+    auth,
+    requireRole('admin'),
+    async (_request, response) => {
+      const [categories] = await pool.execute(
+        `SELECT id, name, slug, is_active
+         FROM platform_categories ORDER BY id`,
+      );
+      response.json({ categories });
+    },
+  );
+
+  router.post(
+    '/admin/categories',
+    auth,
+    requireRole('admin'),
+    async (request, response) => {
+      const { name } = categorySchema.parse(request.body);
+      const slug = categorySlug(name);
+      if (!slug) {
+        throw new HttpError(
+          400,
+          'INVALID_CATEGORY',
+          'Le nom doit contenir au moins une lettre ou un chiffre.',
+        );
+      }
+
+      let result;
+      try {
+        [result] = await pool.execute(
+          `INSERT INTO platform_categories (name, slug)
+           VALUES (?, ?)`,
+          [name, slug],
+        );
+      } catch (error) {
+        if (error?.code === 'ER_DUP_ENTRY') {
+          throw new HttpError(
+            409,
+            'CATEGORY_EXISTS',
+            'Une catégorie portant ce nom existe déjà.',
+          );
+        }
+        throw error;
+      }
+
+      response.status(201).json({
+        category: {
+          id: result.insertId,
+          name,
+          slug,
+          is_active: 1,
+        },
+      });
+    },
+  );
+
+  router.patch(
+    '/admin/categories/:id',
+    auth,
+    requireRole('admin'),
+    async (request, response) => {
+      const id = z.coerce.number().int().positive().parse(request.params.id);
+      const input = categoryUpdateSchema.parse(request.body);
+      const updates = [];
+      const parameters = [];
+      if (input.name !== undefined) {
+        const slug = categorySlug(input.name);
+        if (!slug) {
+          throw new HttpError(
+            400,
+            'INVALID_CATEGORY',
+            'Le nom doit contenir au moins une lettre ou un chiffre.',
+          );
+        }
+        updates.push('name = ?', 'slug = ?');
+        parameters.push(input.name, slug);
+      }
+      if (input.isActive !== undefined) {
+        updates.push('is_active = ?');
+        parameters.push(input.isActive ? 1 : 0);
+      }
+
+      let result;
+      try {
+        [result] = await pool.execute(
+          `UPDATE platform_categories SET ${updates.join(', ')} WHERE id = ?`,
+          [...parameters, id],
+        );
+      } catch (error) {
+        if (error?.code === 'ER_DUP_ENTRY') {
+          throw new HttpError(
+            409,
+            'CATEGORY_EXISTS',
+            'Une catégorie portant ce nom existe déjà.',
+          );
+        }
+        throw error;
+      }
+
+      if (result.affectedRows === 0) {
+        const [existing] = await pool.execute(
+          'SELECT id FROM platform_categories WHERE id = ? LIMIT 1',
+          [id],
+        );
+        if (existing.length === 0) {
+          throw new HttpError(
+            404,
+            'CATEGORY_NOT_FOUND',
+            'Catégorie introuvable.',
+          );
+        }
+      }
+
+      const [categories] = await pool.execute(
+        `SELECT id, name, slug, is_active
+         FROM platform_categories WHERE id = ? LIMIT 1`,
+        [id],
+      );
+      response.json({ category: categories[0] });
     },
   );
 
@@ -1225,11 +1855,13 @@ export function createApiRouter({
     const [books] = await pool.execute(
       `SELECT b.id, b.title, b.description, b.price_amount, b.currency,
               b.file_type, b.cover_mime_type, b.original_file_name,
-              b.file_size_bytes, b.status,
+              b.file_size_bytes, b.status, b.category_id,
+              c.name AS category_name,
               b.review_note, b.created_at, u.id AS author_id,
               u.email AS author_email, u.display_name AS author_name
        FROM platform_books b
        JOIN platform_users u ON u.id = b.author_id
+       LEFT JOIN platform_categories c ON c.id = b.category_id
        WHERE b.status = ? ORDER BY b.created_at ASC LIMIT 200`,
       [query.status],
     );

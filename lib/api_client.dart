@@ -96,12 +96,118 @@ class ApiClient {
     );
   }
 
-  Future<List<Map<String, dynamic>>> books({String search = ''}) async {
+  Future<List<Map<String, dynamic>>> books({
+    String search = '',
+    int? categoryId,
+    String? fileType,
+    int? minPrice,
+    int? maxPrice,
+    String sort = 'newest',
+  }) async {
+    final query = <String, String>{'search': search, 'sort': sort};
+    if (categoryId != null) query['categoryId'] = '$categoryId';
+    if (fileType != null) query['fileType'] = fileType;
+    if (minPrice != null) query['minPrice'] = '$minPrice';
+    if (maxPrice != null) query['maxPrice'] = '$maxPrice';
     final result = await _jsonRequest(
       'GET',
-      '/books?search=${Uri.encodeQueryComponent(search)}',
+      '/books?${Uri(queryParameters: query).query}',
     );
     return _mapList(result['books']);
+  }
+
+  Future<List<Map<String, dynamic>>> categories() async {
+    final result = await _jsonRequest('GET', '/categories');
+    return _mapList(result['categories']);
+  }
+
+  Future<List<Map<String, dynamic>>> favorites() async {
+    final result = await _jsonRequest('GET', '/favorites', authenticated: true);
+    return _mapList(result['books']);
+  }
+
+  Future<Map<String, dynamic>> addFavorite(int bookId) {
+    return _jsonRequest(
+      'POST',
+      '/favorites/$bookId',
+      authenticated: true,
+      body: const {},
+    );
+  }
+
+  Future<Map<String, dynamic>> removeFavorite(int bookId) {
+    return _jsonRequest('DELETE', '/favorites/$bookId', authenticated: true);
+  }
+
+  Future<Map<String, dynamic>> bookReviews(int bookId) {
+    return _jsonRequest('GET', '/books/$bookId/reviews', authenticated: true);
+  }
+
+  Future<Map<String, dynamic>> submitBookReview({
+    required int bookId,
+    required int rating,
+    required String reviewText,
+  }) {
+    return _jsonRequest(
+      'PUT',
+      '/books/$bookId/reviews',
+      authenticated: true,
+      body: {'rating': rating, 'reviewText': reviewText},
+    );
+  }
+
+  Future<Map<String, dynamic>> notifications() {
+    return _jsonRequest('GET', '/notifications', authenticated: true);
+  }
+
+  Future<Map<String, dynamic>> markNotificationRead(int notificationId) {
+    return _jsonRequest(
+      'PATCH',
+      '/notifications/$notificationId/read',
+      authenticated: true,
+      body: const {},
+    );
+  }
+
+  Future<Map<String, dynamic>> markAllNotificationsRead() {
+    return _jsonRequest(
+      'PATCH',
+      '/notifications/read-all',
+      authenticated: true,
+      body: const {},
+    );
+  }
+
+  Future<Map<String, dynamic>?> readerProgress(int bookId) async {
+    final result = await _jsonRequest(
+      'GET',
+      '/reader/progress/$bookId',
+      authenticated: true,
+    );
+    final progress = result['progress'];
+    if (progress == null) return null;
+    if (progress is! Map) {
+      throw const ApiException('La progression reçue est invalide.');
+    }
+    return Map<String, dynamic>.from(progress);
+  }
+
+  Future<Map<String, dynamic>> saveReaderProgress({
+    required int bookId,
+    required int pdfPage,
+    required double docxOffset,
+    required int docxParagraph,
+  }) {
+    return _jsonRequest(
+      'PUT',
+      '/reader/progress/$bookId',
+      authenticated: true,
+      body: {
+        'pdfPage': pdfPage,
+        'docxOffset': docxOffset,
+        'docxParagraph': docxParagraph,
+      },
+    );
   }
 
   Future<List<Map<String, dynamic>>> authorBooks() async {
@@ -118,6 +224,7 @@ class ApiClient {
     required String description,
     required String price,
     required String currency,
+    required int categoryId,
     required PlatformFile file,
     PlatformFile? coverImage,
   }) async {
@@ -129,6 +236,7 @@ class ApiClient {
         'description': description,
         'price': price,
         'currency': currency,
+        'categoryId': '$categoryId',
       });
 
     if (file.path case final path?) {
@@ -179,6 +287,40 @@ class ApiClient {
       authenticated: true,
     );
     return _mapList(result['books']);
+  }
+
+  Future<List<Map<String, dynamic>>> adminCategories() async {
+    final result = await _jsonRequest(
+      'GET',
+      '/admin/categories',
+      authenticated: true,
+    );
+    return _mapList(result['categories']);
+  }
+
+  Future<Map<String, dynamic>> createCategory(String name) {
+    return _jsonRequest(
+      'POST',
+      '/admin/categories',
+      authenticated: true,
+      body: {'name': name},
+    );
+  }
+
+  Future<Map<String, dynamic>> updateCategory({
+    required int categoryId,
+    String? name,
+    bool? isActive,
+  }) {
+    final body = <String, dynamic>{};
+    if (name != null) body['name'] = name;
+    if (isActive != null) body['isActive'] = isActive;
+    return _jsonRequest(
+      'PATCH',
+      '/admin/categories/$categoryId',
+      authenticated: true,
+      body: body,
+    );
   }
 
   Future<Map<String, dynamic>> removeAdminBook(int bookId) {
@@ -240,7 +382,7 @@ class ApiClient {
     );
   }
 
-  Future<http.Response> downloadPurchasedFile(int bookId) async {
+  Future<http.Response> readPurchasedFile(int bookId) async {
     final uri = Uri.parse('$apiBaseUrl/purchases/$bookId/file');
     final headers = {
       'Authorization': await _authorizationHeader(),
@@ -250,7 +392,7 @@ class ApiClient {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final decoded = _decodeResponse(response);
       throw ApiException(
-        decoded['message'] as String? ?? 'Téléchargement impossible.',
+        decoded['message'] as String? ?? 'Ouverture du livre impossible.',
         statusCode: response.statusCode,
       );
     }
@@ -309,6 +451,10 @@ class ApiClient {
 
   Future<Map<String, dynamic>> dashboard() {
     return _jsonRequest('GET', '/admin/dashboard', authenticated: true);
+  }
+
+  Future<Map<String, dynamic>> authorDashboard() {
+    return _jsonRequest('GET', '/author/dashboard', authenticated: true);
   }
 
   Future<Map<String, dynamic>> _jsonRequest(

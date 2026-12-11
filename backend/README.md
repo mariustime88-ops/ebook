@@ -52,6 +52,10 @@ MySQL et ne remplace ni ne supprime les tables déjà présentes dans `ebook`.
    et une image de couverture depuis **Mes livres** ; le livre est publié
    immédiatement. La validation du compte auteur par un administrateur reste
    nécessaire avant tout dépôt. Les lecteurs peuvent voir le catalogue en ligne.
+   Pour activer les catégories, filtres et tris du catalogue, appliquez aussi la
+   migration `005-book-categories.sql` avec `npm run db:migrate` après une
+   sauvegarde. Elle ajoute les dix catégories initiales et laisse les livres
+   déjà présents sans catégorie jusqu’à leur modification.
 
    Sur un émulateur Android, remplacez `localhost` par `10.0.2.2`.
    L’autorisation HTTP sans TLS est limitée au manifeste Android de debug ;
@@ -180,6 +184,24 @@ l’extraction depuis un appareil compromis. Avant d’activer la production, co
 le compte marchand, déployer l’API sous HTTPS et vérifier les exigences
 SasPay pour les paiements et reversements.
 
+## Fonctionnalites lecteur et auteur
+
+Apres une sauvegarde de la base, appliquez la migration
+`006-reader-engagement.sql` avec `npm run db:migrate` pour activer les favoris,
+les avis, les notifications et la synchronisation de la progression de lecture.
+Les avis sont reserves aux lecteurs ayant achete le livre. La progression
+synchronisee concerne la position PDF/DOCX ; les annotations restent locales.
+
+Routes ajoutees :
+
+- `GET /api/favorites`, `POST /api/favorites/:id` et
+  `DELETE /api/favorites/:id`
+- `GET` et `POST /api/books/:id/reviews`
+- `GET /api/notifications`, `PATCH /api/notifications/:id/read` et
+  `PATCH /api/notifications/read-all`
+- `GET` et `PUT /api/reader/progress/:bookId`
+- `GET /api/author/dashboard` et `GET /api/admin/dashboard`
+
 ## Routes disponibles
 
 - `GET /api/health/live` et `GET /api/health/ready`
@@ -189,7 +211,10 @@ SasPay pour les paiements et reversements.
 - `PATCH /api/auth/profile` — changement d’e-mail et/ou de mot de passe
 - `POST /api/auth/forgot-password` — envoi du lien de récupération
 - `GET /api/auth/reset-password` — formulaire sécurisé de nouveau mot de passe
-- `GET /api/books` — catalogue approuvé
+- `GET /api/books` — catalogue approuvé ; accepte `categoryId`, `fileType`
+  (`pdf` ou `docx`), `minPrice`, `maxPrice` et `sort` (`newest` ou
+  `best_sellers`)
+- `GET /api/categories` — catégories actives pour le catalogue et les auteurs
 - `GET /api/books/:id/cover` — couverture publique
 - `POST /api/payments/checkout` — création ou reprise d’un checkout SasPay
 - `GET /api/payments/return` — retour SasPay vers l’application Android
@@ -199,6 +224,8 @@ SasPay pour les paiements et reversements.
 - `GET /api/author/books` et `POST /api/author/books` — soumission PDF/DOCX
 - `GET /api/admin/users`, `PATCH /api/admin/users/:id/status`
 - `GET /api/admin/books` — livres publiés
+- `GET`, `POST /api/admin/categories` et
+  `PATCH /api/admin/categories/:id` — gérer les catégories
 - `GET /api/admin/books/:id/file` — téléchargement pour imprimer
 - `DELETE /api/admin/books/:id` — retrait du catalogue
 - `GET /api/admin/dashboard`

@@ -158,7 +158,7 @@ test('book listing only returns approved catalogue entries', async (t) => {
   const app = await startServer(t, {
     execute: async (sql) => {
       assert.match(sql, /b\.status = 'approved'/);
-      if (sql.includes('COUNT(*)')) {
+      if (/SELECT COUNT\(\*\)/.test(sql)) {
         return [[{ total: 1 }], []];
       }
       assert.match(sql, /LIMIT 10 OFFSET 20/);
@@ -182,6 +182,334 @@ test('book listing only returns approved catalogue entries', async (t) => {
   assert.equal(result.page, 3);
   assert.equal(result.limit, 10);
   assert.equal(result.books[0].title, 'Un livre validé');
+});
+
+test('public categories only include active catalogue categories', async (t) => {
+  const app = await startServer(t, {
+    execute: async (sql) => {
+      assert.match(sql, /FROM platform_categories/);
+      assert.match(sql, /WHERE is_active = 1/);
+      return [[{ id: 2, name: 'Jeunesse' }], []];
+    },
+  });
+
+  const response = await fetch(`${app.baseUrl}/categories`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    categories: [{ id: 2, name: 'Jeunesse' }],
+  });
+});
+
+test('book listing applies category, format, price and bestseller filters', async (t) => {
+  const calls = [];
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      calls.push({ sql, parameters });
+      if (/SELECT COUNT\(\*\)/.test(sql)) return [[{ total: 1 }], []];
+      return [[{
+        id: 4,
+        title: 'Un livre filtré',
+        category_id: 2,
+        category_name: 'Jeunesse',
+        sales_count: 3,
+      }], []];
+    },
+  });
+
+  const response = await fetch(
+    `${app.baseUrl}/books?categoryId=2&fileType=pdf&minPrice=100&maxPrice=500&sort=best_sellers`,
+  );
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.books[0].category_name, 'Jeunesse');
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.match(call.sql, /b\.category_id = \?/);
+    assert.match(call.sql, /b\.file_type = \?/);
+    assert.match(call.sql, /b\.price_amount >= \?/);
+    assert.match(call.sql, /b\.price_amount <= \?/);
+    assert.ok(call.parameters.includes(2));
+    assert.ok(call.parameters.includes('pdf'));
+    assert.ok(call.parameters.includes(100));
+    assert.ok(call.parameters.includes(500));
+  }
+  assert.match(calls[0].sql, /sales\.sales_count DESC, b\.created_at DESC/);
+});
+
+test('readers can add and remove approved books from favorites', async (t) => {
+  const writes = [];
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+        return [[{
+          id: 9,
+          email: 'reader@example.test',
+          display_name: 'Lecteur',
+          role: 'reader',
+          status: 'active',
+        }], []];
+      }
+      if (sql.includes('FROM platform_book_favorites f')) {
+        return [[{ id: 4, title: 'Livre favori' }], []];
+      }
+      if (sql.includes("FROM platform_books\n         WHERE id = ? AND status = 'approved'")) {
+        return [[{ id: 4 }], []];
+      }
+      if (sql.includes('INSERT INTO platform_book_favorites')) {
+        writes.push({ sql, parameters });
+        return [{ affectedRows: 1 }, []];
+      }
+      if (sql.includes('DELETE FROM platform_book_favorites')) {
+        writes.push({ sql, parameters });
+        return [{ affectedRows: 1 }, []];
+      }
+      throw new Error(`Requête non prévue dans le test : ${sql}`);
+    },
+  });
+  const token = signAccessToken(9, jwtSecret);
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const listed = await fetch(`${app.baseUrl}/favorites`, { headers });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).books[0].title, 'Livre favori');
+
+  const added = await fetch(`${app.baseUrl}/favorites/4`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(added.status, 200);
+  assert.deepEqual(await added.json(), { isFavorite: true });
+
+  const removed = await fetch(`${app.baseUrl}/favorites/4`, {
+    method: 'DELETE',
+    headers,
+  });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(await removed.json(), { isFavorite: false });
+  assert.equal(writes.length, 2);
+});
+
+test('book reviews require a confirmed purchase and notify the author', async (t) => {
+  let hasPurchase = false;
+  const writes = [];
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+        return [[{
+          id: 9,
+          email: 'reader@example.test',
+          display_name: 'Lecteur',
+          role: 'reader',
+          status: 'active',
+        }], []];
+      }
+      if (sql.includes('FROM platform_books WHERE id = ? AND status')) {
+        return [[{ id: 4, title: 'Livre aimé', author_id: 2 }], []];
+      }
+      if (sql.includes('FROM platform_orders') && sql.includes("status = 'paid'")) {
+        return [hasPurchase ? [{ id: 19 }] : [], []];
+      }
+      if (sql.includes('INSERT INTO platform_book_reviews')) {
+        writes.push({ table: 'review', parameters });
+        return [{ affectedRows: 1 }, []];
+      }
+      if (sql.includes('INSERT INTO platform_notifications')) {
+        writes.push({ table: 'notification', parameters });
+        return [{ affectedRows: 1 }, []];
+      }
+      throw new Error(`Requête non prévue dans le test : ${sql}`);
+    },
+  });
+  const token = signAccessToken(9, jwtSecret);
+  const options = {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ rating: 5, reviewText: 'Très bon livre.' }),
+  };
+
+  const rejected = await fetch(`${app.baseUrl}/books/4/reviews`, options);
+  assert.equal(rejected.status, 403);
+  assert.equal((await rejected.json()).error, 'PURCHASE_REQUIRED');
+
+  hasPurchase = true;
+  const accepted = await fetch(`${app.baseUrl}/books/4/reviews`, options);
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).review.rating, 5);
+  assert.deepEqual(writes.map((write) => write.table), ['review', 'notification']);
+});
+
+test('reader progress is private and can only be saved for purchased books', async (t) => {
+  let hasPurchase = false;
+  let savedProgress;
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+        return [[{
+          id: 9,
+          email: 'reader@example.test',
+          display_name: 'Lecteur',
+          role: 'reader',
+          status: 'active',
+        }], []];
+      }
+      if (sql.includes('FROM platform_orders') && sql.includes("status = 'paid'")) {
+        return [hasPurchase ? [{ id: 19 }] : [], []];
+      }
+      if (sql.includes('FROM platform_reader_progress')) {
+        return [[{ pdf_page: 8, docx_offset: '320.500', docx_paragraph: 12 }], []];
+      }
+      if (sql.includes('INSERT INTO platform_reader_progress')) {
+        savedProgress = parameters;
+        return [{ affectedRows: 1 }, []];
+      }
+      throw new Error(`Requête non prévue dans le test : ${sql}`);
+    },
+  });
+  const token = signAccessToken(9, jwtSecret);
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+
+  const forbidden = await fetch(`${app.baseUrl}/reader/progress/4`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ pdfPage: 8, docxOffset: 320.5, docxParagraph: 12 }),
+  });
+  assert.equal(forbidden.status, 403);
+
+  hasPurchase = true;
+  const saved = await fetch(`${app.baseUrl}/reader/progress/4`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ pdfPage: 8, docxOffset: 320.5, docxParagraph: 12 }),
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(savedProgress, [9, 4, 8, 320.5, 12]);
+
+  const loaded = await fetch(`${app.baseUrl}/reader/progress/4`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(loaded.status, 200);
+  assert.equal((await loaded.json()).progress.pdf_page, 8);
+});
+
+test('notification endpoints only return and update the signed-in user’s records', async (t) => {
+  const updates = [];
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+        return [[{
+          id: 9,
+          email: 'reader@example.test',
+          display_name: 'Lecteur',
+          role: 'reader',
+          status: 'active',
+        }], []];
+      }
+      if (sql.includes('SELECT id, notification_type')) {
+        assert.deepEqual(parameters, [9]);
+        return [[{ id: 1, title: 'Achat confirmé' }], []];
+      }
+      if (sql.includes('SELECT COUNT(*) AS unread_count')) {
+        return [[{ unread_count: 1 }], []];
+      }
+      if (sql.includes('UPDATE platform_notifications SET read_at')) {
+        updates.push(parameters);
+        return [{ affectedRows: 1 }, []];
+      }
+      throw new Error(`Requête non prévue dans le test : ${sql}`);
+    },
+  });
+  const token = signAccessToken(9, jwtSecret);
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const listed = await fetch(`${app.baseUrl}/notifications`, { headers });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).unreadCount, 1);
+
+  const marked = await fetch(`${app.baseUrl}/notifications/read-all`, {
+    method: 'PATCH',
+    headers,
+  });
+  assert.equal(marked.status, 200);
+  assert.deepEqual(updates, [[9]]);
+});
+
+test('book listing rejects an inverted price range before querying MySQL', async (t) => {
+  const app = await startServer(t, {
+    execute: async () => {
+      throw new Error('Une plage de prix invalide ne doit pas interroger MySQL.');
+    },
+  });
+
+  const response = await fetch(
+    `${app.baseUrl}/books?minPrice=500&maxPrice=100`,
+  );
+  assert.equal(response.status, 400);
+});
+
+test('administrator can create and deactivate a book category', async (t) => {
+  const app = await startServer(t, {
+    execute: async (sql, parameters) => {
+      if (sql.includes('FROM platform_users WHERE id = ? LIMIT 1')) {
+        return [[{
+          id: 2,
+          email: 'admin@example.test',
+          display_name: 'Administrateur',
+          role: 'admin',
+          status: 'active',
+        }], []];
+      }
+      if (sql.includes('INSERT INTO platform_categories')) {
+        assert.deepEqual(parameters, [
+          'Éducation et manuels',
+          'education-et-manuels',
+        ]);
+        return [{ insertId: 12, affectedRows: 1 }, []];
+      }
+      if (sql.includes('UPDATE platform_categories')) {
+        assert.deepEqual(parameters, [0, 12]);
+        return [{ affectedRows: 1 }, []];
+      }
+      if (sql.includes('SELECT id, name, slug, is_active')) {
+        return [[{
+          id: 12,
+          name: 'Éducation et manuels',
+          slug: 'education-et-manuels',
+          is_active: 0,
+        }], []];
+      }
+      throw new Error(`Requête non prévue dans le test : ${sql}`);
+    },
+  });
+  const token = signAccessToken(2, jwtSecret);
+
+  const created = await fetch(`${app.baseUrl}/admin/categories`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ name: 'Éducation et manuels' }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).category.id, 12);
+
+  const updated = await fetch(`${app.baseUrl}/admin/categories/12`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ isActive: false }),
+  });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).category.is_active, 0);
 });
 
   test('checkout reports a clear error while SasPay is not configured', async (t) => {
@@ -240,6 +568,12 @@ test('book listing only returns approved catalogue entries', async (t) => {
         }
         if (sql.includes("SET status = 'paid'")) {
           updates.push(parameters);
+          return [{ affectedRows: 1 }, []];
+        }
+        if (sql.includes('FROM platform_books WHERE id = ? LIMIT 1')) {
+          return [[{ id: 4, title: 'Livre acheté', author_id: 2 }], []];
+        }
+        if (sql.includes('INSERT INTO platform_notifications')) {
           return [{ affectedRows: 1 }, []];
         }
         throw new Error(`Requête non prévue dans le test : ${sql}`);
@@ -509,6 +843,12 @@ test('book listing only returns approved catalogue entries', async (t) => {
         if (sql.includes('SELECT id, book_id, status FROM platform_orders')) {
           return [[{ id: 19, book_id: 4, status: 'paid' }], []];
         }
+        if (sql.includes('FROM platform_books WHERE id = ? LIMIT 1')) {
+          return [[{ id: 4, title: 'Livre acheté', author_id: 2 }], []];
+        }
+        if (sql.includes('INSERT INTO platform_notifications')) {
+          return [{ affectedRows: 1 }, []];
+        }
         throw new Error(`Requête non prévue dans le test : ${sql}`);
       },
     }, {
@@ -659,6 +999,9 @@ test('author upload publishes the PDF and stores it in persistent database chunk
           status: 'active',
         }], []];
       }
+      if (sql.includes('FROM platform_categories')) {
+        return [[{ id: 1, name: 'Romans et nouvelles' }], []];
+      }
       throw new Error(`Requête non prévue dans le test : ${sql}`);
     },
     getConnection: async () => ({
@@ -684,6 +1027,7 @@ test('author upload publishes the PDF and stores it in persistent database chunk
   const form = new FormData();
   form.set('title', 'Livre publié');
   form.set('description', 'Une description suffisamment longue.');
+  form.set('categoryId', '1');
   form.set('price', '8');
   form.set('currency', 'XOF');
   form.set(
@@ -703,8 +1047,9 @@ test('author upload publishes the PDF and stores it in persistent database chunk
   const result = await response.json();
   assert.equal(result.book.status, 'approved');
   assert.equal(result.message, 'Votre livre est maintenant publié dans le catalogue.');
-  assert.equal(insertedBook[6], 'livre.pdf');
-  assert.equal(insertedBook[7], 'pdf');
+  assert.equal(insertedBook[1], 1);
+  assert.equal(insertedBook[7], 'livre.pdf');
+  assert.equal(insertedBook[8], 'pdf');
   assert.equal(insertedChunks.length, 1);
   assert.equal(insertedChunks[0][1], 'document');
   assert.equal(insertedChunks[0][3].toString(), '%PDF-1.7\nExtrait de test');
