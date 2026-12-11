@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "API sécurisée pour la plateforme Application Livre.",
+  "description": "API sécurisée pour la plateforme Ebook Pro.",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",

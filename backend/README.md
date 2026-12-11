@@ -1,4 +1,4 @@
-# API Application Livre
+# API Ebook Pro
 
 API Node.js / Express pour les comptes, le catalogue et les achats. Elle utilise
 des tables dédiées préfixées `platform_` dans
@@ -131,7 +131,7 @@ L’envoi du lien de réinitialisation utilise l’API e-mail Brevo. Pour l’ac
 créez une clé API Brevo et vérifiez une adresse d’expéditeur dans Brevo, puis
 ajoutez `MAIL_API_KEY` et `MAIL_FROM_EMAIL` dans les variables du service Render.
 Ne partagez pas la clé et ne l’ajoutez jamais au dépôt. `MAIL_FROM_NAME` peut
-rester `Application Livre` ; Render fournit automatiquement l’URL publique de
+rester `Ebook Pro` ; Render fournit automatiquement l’URL publique de
 l’API. Sans ces réglages, l’application indique que la récupération n’est pas
 encore configurée. Le lien expire après 30 minutes et ne peut servir qu’une fois.
 

@@ -38,7 +38,7 @@ const serverSchema = databaseSchema.extend({
     (value) => value === '' ? undefined : value,
     z.string().email().optional(),
   ),
-  MAIL_FROM_NAME: z.string().trim().min(1).default('Application Livre'),
+  MAIL_FROM_NAME: z.string().trim().min(1).default('Ebook Pro'),
   PUBLIC_API_URL: z.preprocess(
     (value) => value === '' ? undefined : value,
     z.string().url().optional(),

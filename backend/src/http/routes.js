@@ -394,7 +394,7 @@ export function createApiRouter({
   saspayEnvironment = 'sandbox',
   mailApiKey = '',
   mailFromEmail = '',
-  mailFromName = 'Application Livre',
+  mailFromName = 'Ebook Pro',
   publicApiUrl = '',
 }) {
   const router = express.Router();
@@ -2043,7 +2043,7 @@ export function createApp({
   saspayEnvironment = 'sandbox',
   mailApiKey = '',
   mailFromEmail = '',
-  mailFromName = 'Application Livre',
+  mailFromName = 'Ebook Pro',
   publicApiUrl = '',
 }) {
   if (!pool || typeof pool.execute !== 'function') {

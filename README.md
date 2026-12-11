@@ -1,4 +1,4 @@
-# Application de lecture
+# Ebook Pro — application de lecture
 
 Prototype Flutter d'une plateforme de lecture de livres numériques.
 

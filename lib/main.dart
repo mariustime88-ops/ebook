@@ -21,8 +21,8 @@ const _appOutline = Color(0xFFE8E5DD);
 const _appText = Color(0xFF28372D);
 const _appMutedText = Color(0xFF647660);
 const _appAccent = Color(0xFF304436);
-const _appAccentSurface = Color(0xFFE9EDE6);
 const _bookCoverColor = Color(0xFF62745B);
+const _brandLogoAsset = 'assets/brand/ebook-pro-logo.png';
 
 void main() {
   runApp(const ApplicationLivre());
@@ -43,7 +43,7 @@ class ApplicationLivre extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ebook pro',
+      title: 'Ebook Pro',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
@@ -364,14 +364,15 @@ class _HomePageState extends State<HomePage> {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
-            color: _appAccentSurface,
+            color: Colors.white,
             borderRadius: BorderRadius.circular(14),
           ),
-          child: const Icon(Icons.auto_stories, color: _appAccent),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(_brandLogoAsset, fit: BoxFit.cover),
         ),
         const SizedBox(width: 11),
         const Text(
-          'Ma lecture',
+          'Ebook Pro',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w700,
@@ -3042,21 +3043,31 @@ class _AuthenticationPageState extends State<_AuthenticationPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Center(
-                                child: Container(
-                                  width: 56,
-                                  height: 56,
-                                  decoration: BoxDecoration(
-                                    color: _appAccentSurface,
-                                    borderRadius: BorderRadius.circular(18),
-                                  ),
-                                  child: const Icon(
-                                    Icons.auto_stories_rounded,
-                                    color: accent,
-                                    size: 29,
-                                  ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(18),
+                                      child: Image.asset(
+                                        _brandLogoAsset,
+                                        width: 56,
+                                        height: 56,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    const Text(
+                                      'Ebook Pro',
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 16),
                               Text(
                                 _isRegistering
                                     ? 'Créer un compte'
@@ -3072,7 +3083,7 @@ class _AuthenticationPageState extends State<_AuthenticationPage> {
                               const SizedBox(height: 8),
                               Text(
                                 _isRegistering
-                                    ? 'Rejoignez Ma lecture et découvrez votre prochain livre.'
+                                    ? 'Rejoignez Ebook Pro et découvrez votre prochain livre.'
                                     : 'Connectez-vous pour retrouver votre bibliothèque.',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
