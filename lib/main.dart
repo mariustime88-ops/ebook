@@ -17,14 +17,14 @@ class ApplicationLivre extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const forest = Color(0xFF304436);
+    const warmGold = Color(0xFF9A5A1A);
 
     return MaterialApp(
       title: 'Bibliothèque',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: forest,
+          seedColor: warmGold,
           surface: const Color(0xFFFAF8F3),
         ),
         scaffoldBackgroundColor: const Color(0xFFFAF8F3),
@@ -93,19 +93,27 @@ class _HomePageState extends State<HomePage> {
     final isAdmin = _currentUser?['role'] == 'admin';
     final isAuthor = _currentUser?['role'] == 'author';
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: _selectedTab == 0
-                ? _buildDiscoverPage()
-                : _selectedTab == 1
-                ? isAdmin
-                      ? _buildAdminEntryPage()
-                      : isAuthor
-                      ? _buildAuthorEntryPage()
-                      : _buildLibraryPage()
-                : _buildProfilePage(),
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.asset('4.jpg', fit: BoxFit.cover, excludeFromSemantics: true),
+          const ColoredBox(color: Color(0xD9FAF8F3)),
+          SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: _selectedTab == 0
+                    ? _buildDiscoverPage()
+                    : _selectedTab == 1
+                    ? isAdmin
+                          ? _buildAdminEntryPage()
+                          : isAuthor
+                          ? _buildAuthorEntryPage()
+                          : _buildLibraryPage()
+                    : _buildProfilePage(),
+              ),
+            ),
           ),
         ),
       ),
@@ -160,6 +168,8 @@ class _HomePageState extends State<HomePage> {
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+        backgroundColor: const Color(0xE6FAF8F3),
+        indicatorColor: const Color(0xFFFFE6BF),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -310,7 +320,7 @@ class _HomePageState extends State<HomePage> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(22),
       child: SizedBox(
-        height: 176,
+        height: 192,
         width: double.infinity,
         child: Stack(
           fit: StackFit.expand,
@@ -1108,12 +1118,15 @@ class _AuthenticationPageState extends State<_AuthenticationPage> {
 
   @override
   Widget build(BuildContext context) {
-    const accent = Color(0xFF3563F6);
+    const accent = Color(0xFF304436);
     final theme = Theme.of(context);
     return Theme(
       data: theme.copyWith(
         scaffoldBackgroundColor: const Color(0xFFF4F8FC),
-        colorScheme: theme.colorScheme.copyWith(primary: accent),
+        colorScheme: theme.colorScheme.copyWith(
+          primary: accent,
+          onPrimary: Colors.white,
+        ),
         textTheme: theme.textTheme.apply(fontFamily: 'Roboto'),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -1188,7 +1201,7 @@ class _AuthenticationPageState extends State<_AuthenticationPage> {
                                   width: 56,
                                   height: 56,
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFEEF3FF),
+                                    color: const Color(0xFFE9EDE6),
                                     borderRadius: BorderRadius.circular(18),
                                   ),
                                   child: const Icon(
@@ -1205,7 +1218,7 @@ class _AuthenticationPageState extends State<_AuthenticationPage> {
                                     : 'Connexion',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
-                                  color: Color(0xFF315EF5),
+                                  color: accent,
                                   fontSize: 26,
                                   fontWeight: FontWeight.w700,
                                   letterSpacing: -0.5,
