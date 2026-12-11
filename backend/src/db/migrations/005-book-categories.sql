@@ -24,7 +24,11 @@ VALUES
   ('Autres', 'autres');
 
 ALTER TABLE platform_books
-  ADD COLUMN category_id BIGINT UNSIGNED NULL AFTER author_id,
-  ADD KEY ix_platform_books_category_status_created (category_id, status, created_at),
+  ADD COLUMN category_id BIGINT UNSIGNED NULL AFTER author_id;
+
+ALTER TABLE platform_books
+  ADD KEY ix_platform_books_category_status_created (category_id, status, created_at);
+
+ALTER TABLE platform_books
   ADD CONSTRAINT fk_platform_books_category
     FOREIGN KEY (category_id) REFERENCES platform_categories (id) ON DELETE SET NULL;
